@@ -43,6 +43,19 @@ function Local-Bridge {
   }
   return $best
 }
+function Send-CapitanSignal([string]$token) {
+  try {
+    $link=Get-Content (Join-Path $DataRoot 'doinglio_core_link.json') -Raw | ConvertFrom-Json
+    if(-not $link.installation_id -or $link.stations -notcontains 1){return}
+    $local=Local-Bridge
+    if(-not $local){return}
+    $state=Invoke-RestMethod -Uri ($local+'/api/station/ids') -TimeoutSec 10
+    if($state.connected -and $state.stations -contains 1 -and $state.database -in @('Maestros','SiSRL')){
+      Api $token @{action='station_signal';installation_id=[string]$link.installation_id;database_name=[string]$state.database;station_id=1;station_name=[string]$state.stationOneName} | Out-Null
+    }
+  } catch {Log 'No se pudo confirmar la estacion activa para WhatsApp.'}
+}
+$nextSignal=[datetime]::MinValue
 function Set-Count($value) {
   if($null -eq $value){return 0}
   if($value -is [array]){return $value.Count}
@@ -58,7 +71,13 @@ try {
     try {
       $response=Api $token @{action="claim"}
       $job=$response.job
-      if($null -eq $job){Start-Sleep -Seconds 8;continue}
+      if($null -eq $job){
+        if($response.ok -and [datetime]::UtcNow -ge $nextSignal){
+          $nextSignal=[datetime]::UtcNow.AddSeconds(20)
+          Send-CapitanSignal $token
+        }
+        Start-Sleep -Seconds 8;continue
+      }
       if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail","product_stock","collection_report") -or [int]$job.idEstacion -le 0){
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="Operación no permitida."} | Out-Null
         continue
