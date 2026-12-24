@@ -59,7 +59,7 @@ try {
       $response=Api $token @{action="claim"}
       $job=$response.job
       if($null -eq $job){Start-Sleep -Seconds 8;continue}
-      if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches") -or [int]$job.idEstacion -le 0){
+      if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail") -or [int]$job.idEstacion -le 0){
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="Operación no permitida."} | Out-Null
         continue
       }
@@ -70,6 +70,34 @@ try {
       }
       try {
         $payload=@{idEstacion=[int]$job.idEstacion} | ConvertTo-Json -Compress
+        if([string]$job.intent -eq "dispatches_detail"){
+          $limit=0;$date=[string]$job.fecha;$db=[string]$job.database_name
+          if(-not [int]::TryParse([string]$job.cantidad,[ref]$limit) -or $limit -lt 1 -or $limit -gt 100 -or
+             ($date -and $date -notmatch '^\d{4}-\d{2}-\d{2}$') -or -not $db){throw "Parametros invalidos"}
+          $body=@{idEstacion=[int]$job.idEstacion;fecha=$date;cantidad=$limit;database_name=$db}|ConvertTo-Json -Compress
+          $detail=Invoke-RestMethod -Uri ($base+"/api/station/dispatches-detail") -Method POST -Body $body -ContentType "application/json" -TimeoutSec 55
+          if(-not $detail.connected -or [int]$detail.station -ne [int]$job.idEstacion -or
+             [string]$detail.database -ine $db -or [string]$detail.fecha -ne $date -or [int]$detail.cantidad -ne $limit -or
+             [string]$detail.source -ne 'dbo.Despachos.FECHA' -or [int]$detail.count -gt $limit){throw "SQL no confirmo los parametros"}
+          $records=@($detail.rows | Where-Object {$null -ne $_})
+          if($records.Count -ne [int]$detail.count -or @($detail.columns).Count -lt 1){throw "SQL no devolvio las filas verificadas"}
+          $period=if($date){" del $date"}else{""}
+          $reply="Capitan Rodolfo: estacion $($job.idEstacion). $($records.Count) de $limit despachos solicitados$period, ordenados por ID_DESPACHO ASC."
+          if([string]$job.format -ne 'xlsx'){
+            foreach($d in $records){
+              $parts=@()
+              foreach($key in @('ID_DESPACHO','FECHA','ULTIME','LITROS','PESOS')){
+                if($null -ne $d.$key){$parts+=("$key="+[string]$d.$key)}
+              }
+              $reply+=[Environment]::NewLine+($parts -join ' | ')
+              if($reply.Length -gt 2800){$reply=$reply.Substring(0,2800)+"... Pedime el Excel para ver todos los campos.";break}
+            }
+          }
+          $meta=@{idEstacion=[int]$job.idEstacion;fecha=$date;cantidad=$limit;database_name=$db;format=[string]$job.format;dispatches=$records.Count;source='dbo.Despachos.FECHA';columns=@($detail.columns);rows=$records}
+          Api $token @{action="complete";id=$job.id;ok=$true;reply_text=$reply;summary=$meta}|Out-Null
+          Log ("Detalle de despachos consultado: "+$job.id)
+          continue
+        }
         if([string]$job.intent -eq "today_dispatches"){
           $date=[string]$job.fecha
           if($date -notmatch '^\d{4}-\d{2}-\d{2}$'){throw "La fecha del pedido no es valida"}
