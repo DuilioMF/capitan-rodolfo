@@ -46,7 +46,7 @@ html[data-style="estacion"] .download-btn{background:linear-gradient(135deg,#ff7
   </section>
 
   <section class="card">
-    <h2>Diagnóstico · v99</h2>
+    <h2>Diagnóstico · v100</h2>
     <div class="diagpaths">Si algo falla, leeme las últimas líneas de abajo. También quedan archivos en:<br><strong>C:\Sistemas\DoingLioConnector\install.log</strong><br><strong>C:\Sistemas\DoingLioLauncher\launcher.log</strong></div>
     <pre id="diagLog" class="diag">Iniciando diagnóstico…</pre>
     <div class="actions"><button class="ghost" id="copyDiag" type="button">Copiar diagnóstico</button><button class="ghost" id="clearDiag" type="button">Limpiar</button></div>
@@ -138,7 +138,7 @@ html[data-style="estacion"] .download-btn{background:linear-gradient(135deg,#ff7
 (()=>{
  const $=id=>document.getElementById(id);
  const logDiag=msg=>{const el=$('diagLog');if(!el)return;const ts=new Date().toLocaleTimeString('es-AR',{hour12:false});if(el.textContent==='Iniciando diagnóstico…')el.textContent='';el.textContent+='['+ts+'] '+msg+'\n';el.scrollTop=el.scrollHeight};
- logDiag('Página v99 · '+location.href);
+ logDiag('Página v100 · '+location.href);
  logDiag('Origen: '+location.origin);
  const connectionManager=window.CapitanConnectionManager;const desktop=['127.0.0.1','localhost'].includes(location.hostname);
  let bridge=null,profile=null,state=null,sessionId=null,currentDb='';
