@@ -35,6 +35,8 @@ jobs:
         run: node --test verificable/verified-circuit.test.cjs
       - name: Regression test — conexión SQL única
         run: node --test tests/conexion-unificada.test.js
+      - name: Regression test — WhatsApp stock and collection
+        run: node --test tests/whatsapp-product-stock.test.js tests/whatsapp-collection.test.js
       - name: Prepare canonical GitHub source
         run: |
           mkdir -p dist

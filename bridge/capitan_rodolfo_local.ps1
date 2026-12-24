@@ -2071,6 +2071,93 @@ try {
           Send-Json $stream 500 @{error=('Error al consultar Cobros: '+$_.Exception.Message)}
         }
       }
+      elseif($req.Method -eq 'POST' -and $pathOnly -eq '/api/station/collection-report'){
+        # Recaudacion: consulta fija suministrada por Duilio, estacion 1.
+        try{
+          $st=Ensure-ActiveSession
+          if($null -eq $st){Send-Json $stream 409 @{error='SQL desconectado.'};continue}
+          $d=$req.Body|ConvertFrom-Json;$id=0;$shiftFrom=0;$shiftTo=0;$dayFrom=[datetime]::MinValue;$dayTo=[datetime]::MinValue
+          if(-not [int]::TryParse([string]$d.idEstacion,[ref]$id) -or $id -ne 1 -or
+             -not [int]::TryParse([string]$d.turnoDesde,[ref]$shiftFrom) -or -not [int]::TryParse([string]$d.turnoHasta,[ref]$shiftTo) -or $shiftFrom -lt 0 -or $shiftTo -gt 99 -or $shiftFrom -gt $shiftTo -or
+             -not [datetime]::TryParseExact([string]$d.fechaDesde,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$dayFrom) -or
+             -not [datetime]::TryParseExact([string]$d.fechaHasta,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$dayTo) -or
+             $dayFrom -gt $dayTo -or ($dayTo-$dayFrom).TotalDays -gt 30){
+             Send-Json $stream 400 @{error='Fechas o turnos invalidos; hasta 31 dias, turnos 00 a 99, estacion 1.'};continue
+          }
+          $cn=$Sessions[$st.sessionId].connection;$db=[string]$st.database
+          if(-not $d.database_name -or $db -ine [string]$d.database_name){Send-Json $stream 403 @{error='La base local no coincide con la empresa vinculada.'};continue}
+          if(@(Get-StationOptions -Connection $cn -Database $db) -notcontains $id){Send-Json $stream 403 @{error='Estacion no autorizada en esta base.'};continue}
+          $cn.ChangeDatabase($db)
+          # Fecha tipada si la columna es fecha, formato dd/MM/yyyy si es texto.
+          # El SQL fijo conserva los JOIN, los filtros y el calculo TotalMV originales.
+          $dateTypes=@{}
+          foreach($pair in @(@('dbo.SalCaj','Fecha','S'),@('dbo.MP_OrdenPago','box_date','MP'),@('dbo.YPF_PaymentIntention','box_date','I'))){
+            $typeCmd=$cn.CreateCommand()
+            $typeCmd.CommandText="SELECT TYPE_NAME(system_type_id) FROM sys.columns WHERE object_id=OBJECT_ID(@Objeto) AND name=@Columna"
+            $null=$typeCmd.Parameters.Add('@Objeto',[System.Data.SqlDbType]::NVarChar,257);$typeCmd.Parameters['@Objeto'].Value=$pair[0]
+            $null=$typeCmd.Parameters.Add('@Columna',[System.Data.SqlDbType]::NVarChar,128);$typeCmd.Parameters['@Columna'].Value=$pair[1]
+            try{$type=[string]$typeCmd.ExecuteScalar()}finally{$typeCmd.Dispose()}
+            if($type -notin @('date','datetime','datetime2','smalldatetime','char','varchar','nchar','nvarchar')){throw 'Campo fecha de recaudacion ausente o de tipo no admitido.'}
+            $dateTypes[$pair[2]]=$type
+          }
+          $pred=@{}
+          foreach($key in @('S','MP','I')){
+            $col=if($key -eq 'S'){'S.Fecha'}else{'box_date'}
+            # Para campos texto, convertir explícitamente a fecha (estilo 103) evita rangos lexicograficos incorrectos.
+            if($dateTypes[$key] -in @('char','varchar','nchar','nvarchar')){$col="CONVERT(date, $col, 103)"}
+            $pred[$key]=$col+' BETWEEN @Desde AND @Hasta'
+          }
+          $cmd=$cn.CreateCommand();$cmd.CommandTimeout=40
+          $cmd.CommandText=@"
+SELECT S.Fecha, S.Turno, S.DeclaraEfe, S.DeclaraChe, S.DeclaraDol, S.DeclaraTar, S.Vales, S.ContraVale, ISNULL(MP.TotalMP, 0) + ISNULL(I.TotalI, 0) AS TotalMV
+FROM dbo.SalCaj S
+LEFT JOIN (
+    SELECT box_date, Shift, SUM(ISNULL(Amount, 0)) AS TotalMP
+    FROM dbo.MP_OrdenPago
+    WHERE status = 'APPROVED'
+      AND $($pred['MP'])
+      AND Shift BETWEEN @TurnoDesde AND @TurnoHasta
+    GROUP BY box_date, Shift
+) MP ON MP.box_date = S.Fecha AND MP.Shift = S.Turno
+LEFT JOIN (
+    SELECT box_date, Shift, SUM(ISNULL(Amount, 0)) AS TotalI
+    FROM dbo.YPF_PaymentIntention
+    WHERE $($pred['I'])
+      AND Shift BETWEEN @TurnoDesde AND @TurnoHasta
+    GROUP BY box_date, Shift
+) I ON I.box_date = S.Fecha AND I.Shift = S.Turno
+WHERE S.Id_estacion = @Estacion
+  AND $($pred['S'])
+  AND S.Turno BETWEEN @TurnoDesde AND @TurnoHasta
+ORDER BY S.Fecha, S.Turno;
+"@
+          $null=$cmd.Parameters.Add('@Desde',[System.Data.SqlDbType]::Date);$cmd.Parameters['@Desde'].Value=$dayFrom.Date
+          $null=$cmd.Parameters.Add('@Hasta',[System.Data.SqlDbType]::Date);$cmd.Parameters['@Hasta'].Value=$dayTo.Date
+          $null=$cmd.Parameters.Add('@TurnoDesde',[System.Data.SqlDbType]::Int);$cmd.Parameters['@TurnoDesde'].Value=$shiftFrom
+          $null=$cmd.Parameters.Add('@TurnoHasta',[System.Data.SqlDbType]::Int);$cmd.Parameters['@TurnoHasta'].Value=$shiftTo
+          $null=$cmd.Parameters.Add('@Estacion',[System.Data.SqlDbType]::Int);$cmd.Parameters['@Estacion'].Value=$id
+          $reader=$null;$records=@();$columns=@()
+          try{
+            $reader=$cmd.ExecuteReader()
+            for($k=0;$k -lt $reader.FieldCount;$k++){$columns+=([string]$reader.GetName($k))}
+            while($reader.Read()){
+              if($records.Count -ge 1000){throw 'La recaudacion supera 1000 filas; no se devuelven datos parciales.'}
+              $item=[ordered]@{}
+              for($k=0;$k -lt $reader.FieldCount;$k++){
+                $v=$reader.GetValue($k)
+                if($v -is [DBNull]){$v=$null}
+                elseif($v -is [datetime]){$v=$v.ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)}
+                elseif($v -is [byte[]]){$v=[Convert]::ToBase64String($v)}
+                elseif($v -is [long] -and [math]::Abs([double]$v) -gt 9007199254740991){$v=[string]$v}
+                elseif($v -is [guid] -or $v -is [timespan] -or $v -is [datetimeoffset]){$v=[string]$v}
+                $item[$columns[$k]]=$v
+              }
+              $records+=([pscustomobject]$item)
+            }
+          }finally{if($reader){$reader.Close()};$cmd.Dispose()}
+          Send-Json $stream 200 @{connected=$true;station=$id;database=$db;fechaDesde=$dayFrom.ToString('yyyy-MM-dd');fechaHasta=$dayTo.ToString('yyyy-MM-dd');turnoDesde=$shiftFrom;turnoHasta=$shiftTo;count=$records.Count;columns=@($columns);rows=@($records);source='dbo.SalCaj+MP_OrdenPago+YPF_PaymentIntention';version=$Version}
+        }catch{Send-Json $stream 500 @{error='Fallo la consulta SQL de recaudacion; verifique tablas, columnas y permisos SELECT. No se devuelven datos parciales.'}}
+      }
       elseif($req.Method -eq 'POST' -and $pathOnly -eq '/api/station/product-stock'){
         # Procedimiento fijo, sin SQL libre. El rango se fabrica SOLO con digitos.
         try{
