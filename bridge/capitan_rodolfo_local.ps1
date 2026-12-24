@@ -1590,6 +1590,11 @@ try {
         catch{Send-Json $stream 500 @{error='SQL Browser no pudo consultar la red.'}}
       }
       elseif($req.Method -eq 'GET' -and $pathOnly -eq '/api/doinglio/status'){
+        $allowed=@('https://duiliomf.github.io','https://capitan.revalsoftia.com.ar','https://doinglio.revalsoftia.com.ar','https://doinglio.revalsoftia.chatgpt.site','https://capitan-rodolfo.revalsoftia.chatgpt.site')
+        $local=([string]$script:CurrentOrigin -match '^http://(127\.0\.0\.1|localhost):(8787|8797|18787|27877|37877|48787|57877|8790)$')
+        if($script:CurrentOrigin -and -not $local -and $allowed -notcontains [string]$script:CurrentOrigin){
+          Send-Json $stream 403 @{ok=$false;error='Origen no autorizado.'};continue
+        }
         try{
           $st=Ensure-ActiveSession
           $stations=@()
