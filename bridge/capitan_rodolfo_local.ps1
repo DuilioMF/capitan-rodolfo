@@ -602,6 +602,27 @@ ORDER BY s.name,p.name;
     }
 }
 
+function Get-CapitanStationLabel {
+    param($Connection)
+    $cmd=$Connection.CreateCommand()
+    try {
+        $cmd.CommandTimeout=3
+        $cmd.CommandText=@"
+DECLARE @q nvarchar(max);
+SELECT TOP (1) @q=N'SELECT TOP(1) CONVERT(nvarchar(100),'+QUOTENAME(n.name)+N') FROM dbo.'+QUOTENAME(t.name)+N' WHERE '+QUOTENAME(i.name)+N'=1'
+FROM sys.tables t
+JOIN sys.columns i ON i.object_id=t.object_id
+JOIN sys.columns n ON n.object_id=t.object_id
+WHERE t.schema_id=SCHEMA_ID('dbo') AND LOWER(t.name) IN ('estacion','estaciones','paramstock')
+AND LOWER(REPLACE(i.name,'_',''))='idestacion'
+AND (LOWER(REPLACE(n.name,'_','')) IN ('nombreestacion','nomestacion','razonsocial','nombreest') OR
+ (LOWER(t.name) IN ('estacion','estaciones') AND LOWER(n.name) IN ('nombre','descripcion','denominacion')))
+ORDER BY CASE WHEN LOWER(t.name)='paramstock' THEN 1 ELSE 0 END, CASE WHEN LOWER(n.name) LIKE 'nom%' THEN 0 ELSE 1 END,n.column_id;
+IF @q IS NOT NULL EXEC sys.sp_executesql @q;
+"@
+        return [string]$cmd.ExecuteScalar()
+    } catch {return ''} finally {$cmd.Dispose()}
+}
 function Get-StationOptions {
     param($Connection,[string]$Database)
     $Connection.ChangeDatabase($Database)
@@ -1850,6 +1871,7 @@ try {
             connected=$true
             database=$dbName
             stations=$ids
+            stationOneName=$(if($ids -contains 1){Get-CapitanStationLabel -Connection $cn})
             procedure='dbo.PA_CapitanRodolfo_CircuitoEstacion'
             version=$Version
           }
