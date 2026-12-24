@@ -2071,6 +2071,82 @@ try {
           Send-Json $stream 500 @{error=('Error al consultar Cobros: '+$_.Exception.Message)}
         }
       }
+      elseif($req.Method -eq 'POST' -and $pathOnly -eq '/api/station/dispatches-detail'){
+        # SELECT TOP (@Cantidad) d.* FROM dbo.Despachos ... ORDER BY ID_DESPACHO ASC.
+        # El permiso de estacion y la base vinculada son filtros obligatorios.
+        try {
+          $st=Ensure-ActiveSession
+          if($null -eq $st){Send-Json $stream 409 @{error='SQL desconectado.'};continue}
+          $d=$req.Body|ConvertFrom-Json;$id=0;$limit=0;$day=[datetime]::MinValue
+          if(-not [int]::TryParse([string]$d.idEstacion,[ref]$id) -or $id -lt 1 -or
+             -not [int]::TryParse([string]$d.cantidad,[ref]$limit) -or $limit -lt 1 -or $limit -gt 100){
+            Send-Json $stream 400 @{error='Necesito estacion y cantidad entre 1 y 100.'};continue
+          }
+          $date=[string]$d.fecha
+          if($date -and -not [datetime]::TryParseExact($date,'yyyy-MM-dd',
+             [Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$day)){
+            Send-Json $stream 400 @{error='Fecha invalida.'};continue
+          }
+          $cn=$Sessions[$st.sessionId].connection;$db=[string]$st.database
+          if(-not $d.database_name -or $db -ine [string]$d.database_name){
+            Send-Json $stream 403 @{error='La base local no coincide con la empresa vinculada.'};continue
+          }
+          if(@(Get-StationOptions -Connection $cn -Database $db) -notcontains $id){
+            Send-Json $stream 403 @{error='Estacion no autorizada en esta base.'};continue
+          }
+          $cn.ChangeDatabase($db)
+          $col=Find-StationColumn -Connection $cn -ObjectName 'dbo.Despachos'
+          if(-not $col -or -not (Get-SqlColumnExists -Connection $cn -Table 'dbo.Despachos' -Name 'ID_DESPACHO') -or
+             ($date -and -not (Get-SqlColumnExists -Connection $cn -Table 'dbo.Despachos' -Name 'FECHA'))){
+            Send-Json $stream 422 @{error='Faltan las columnas FECHA, ID_DESPACHO o estacion solicitadas.'};continue
+          }
+          $type=''
+          if($date){
+            $typeCmd=$cn.CreateCommand()
+            $typeCmd.CommandText="SELECT TYPE_NAME(system_type_id) FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.Despachos',N'U') AND name=N'FECHA'"
+            try{$type=[string]$typeCmd.ExecuteScalar()}finally{$typeCmd.Dispose()}
+            if($type -notin @('date','datetime','datetime2','smalldatetime','char','varchar','nchar','nvarchar')){
+              Send-Json $stream 422 @{error='Tipo de FECHA no admitido para esta consulta.'};continue
+            }
+          }
+          $sql='SELECT TOP (@Cantidad) d.* FROM dbo.Despachos d WHERE d.'+$col+'=@Station'
+          if($date){$sql+=' AND d.[FECHA]=@Fecha'}
+          $sql+=' ORDER BY d.[ID_DESPACHO] ASC;'
+          $cmd=$cn.CreateCommand();$cmd.CommandText=$sql;$cmd.CommandTimeout=25
+          $null=$cmd.Parameters.Add('@Cantidad',[System.Data.SqlDbType]::Int)
+          $cmd.Parameters['@Cantidad'].Value=$limit
+          $null=$cmd.Parameters.Add('@Station',[System.Data.SqlDbType]::Int)
+          $cmd.Parameters['@Station'].Value=$id
+          if($date){
+            if($type -in @('char','varchar','nchar','nvarchar')){
+              $null=$cmd.Parameters.Add('@Fecha',[System.Data.SqlDbType]::NVarChar,10)
+              $cmd.Parameters['@Fecha'].Value=$day.ToString('dd-MM-yyyy',[Globalization.CultureInfo]::InvariantCulture)
+            }else{
+              $null=$cmd.Parameters.Add('@Fecha',[System.Data.SqlDbType]::Date)
+              $cmd.Parameters['@Fecha'].Value=$day.Date
+            }
+          }
+          $reader=$null;$records=@();$columns=@()
+          try{
+            $reader=$cmd.ExecuteReader()
+            for($k=0;$k -lt $reader.FieldCount;$k++){$columns+=([string]$reader.GetName($k))}
+            while($reader.Read()){
+              $item=[ordered]@{}
+              for($k=0;$k -lt $reader.FieldCount;$k++){
+                $v=$reader.GetValue($k)
+                if($v -is [DBNull]){$v=$null}
+                elseif($v -is [datetime]){$v=$v.ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)}
+                elseif($v -is [byte[]]){$v=[Convert]::ToBase64String($v)}
+                elseif($v -is [long] -and [math]::Abs([double]$v) -gt 9007199254740991){$v=[string]$v}
+                elseif($v -is [guid] -or $v -is [timespan] -or $v -is [datetimeoffset]){$v=[string]$v}
+                $item[$columns[$k]]=$v
+              }
+              $records+=([pscustomobject]$item)
+            }
+          }finally{if($reader){$reader.Close()};$cmd.Dispose()}
+          Send-Json $stream 200 @{connected=$true;station=$id;database=$db;fecha=$date;cantidad=$limit;count=$records.Count;columns=@($columns);rows=@($records);source='dbo.Despachos.FECHA';version=$Version}
+        }catch{Send-Json $stream 500 @{error='Fallo la consulta SQL de detalle de despachos.'}}
+      }
       elseif($req.Method -eq 'POST' -and $pathOnly -eq '/api/station/today-dispatches'){
         # Conteo y muestra del día real: SQL parametrizado, estación verificada.
         try {
