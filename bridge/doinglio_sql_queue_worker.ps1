@@ -59,7 +59,7 @@ try {
       $response=Api $token @{action="claim"}
       $job=$response.job
       if($null -eq $job){Start-Sleep -Seconds 8;continue}
-      if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail") -or [int]$job.idEstacion -le 0){
+      if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail","product_stock") -or [int]$job.idEstacion -le 0){
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="Operación no permitida."} | Out-Null
         continue
       }
@@ -70,6 +70,35 @@ try {
       }
       try {
         $payload=@{idEstacion=[int]$job.idEstacion} | ConvertTo-Json -Compress
+        if([string]$job.intent -eq "product_stock"){
+          $product=[string]$job.producto;$date=[string]$job.fecha;$location=[string]$job.ubicacion;$db=[string]$job.database_name
+          if($product -notmatch '^[0-9]{1,10}$' -or $date -notmatch '^\d{4}-\d{2}-\d{2}$' -or $location -notin @('gondola','deposito','ambos') -or -not $db){throw "Parametros de stock invalidos"}
+          $body=@{idEstacion=[int]$job.idEstacion;fecha=$date;producto=$product;ubicacion=$location;database_name=$db}|ConvertTo-Json -Compress
+          $stock=Invoke-RestMethod -Uri ($base+"/api/station/product-stock") -Method POST -Body $body -ContentType "application/json" -TimeoutSec 65
+          if(-not $stock.connected -or [int]$stock.station -ne [int]$job.idEstacion -or [string]$stock.database -ine $db -or
+             [string]$stock.fecha -ne $date -or [string]$stock.producto -ne $product -or [string]$stock.ubicacion -ne $location -or
+             [string]$stock.source -ne 'dbo.PA_ESTADISSTOCKAFECHAPORDEPOSITO' -or [int]$stock.count -gt 100){throw "SQL no confirmo los parametros de stock"}
+          $records=@($stock.rows | Where-Object {$null -ne $_})
+          if($records.Count -ne [int]$stock.count -or @($stock.columns).Count -lt 3){throw "SQL no devolvio el stock verificable"}
+          $reply="Stock producto $product al $date - $location (estacion $($job.idEstacion)): "
+          if($records.Count -eq 0){$reply+="El procedimiento no devolvio registros."}
+          elseif([string]$job.format -eq 'xlsx'){$reply+="$($records.Count) registros SQL; detalle en Excel."}
+          else{
+            $reply+="$($records.Count) registros SQL."
+            foreach($record in $records){
+              $parts=@()
+              foreach($key in @($stock.columns)){
+                if($null -ne $record.$key){$parts+=("$key="+[string]$record.$key)}
+              }
+              $reply+=[Environment]::NewLine+($parts -join ' | ')
+              if($reply.Length -gt 2800){$reply=$reply.Substring(0,2800)+"... Pedime en Excel para ver todos los campos.";break}
+            }
+          }
+          $meta=@{idEstacion=[int]$job.idEstacion;fecha=$date;producto=$product;ubicacion=$location;database_name=$db;format=[string]$job.format;row_count=$records.Count;source='dbo.PA_ESTADISSTOCKAFECHAPORDEPOSITO';columns=@($stock.columns);rows=$records}
+          Api $token @{action="complete";id=$job.id;ok=$true;reply_text=$reply;summary=$meta}|Out-Null
+          Log ("Stock de producto consultado: "+$job.id)
+          continue
+        }
         if([string]$job.intent -eq "dispatches_detail"){
           $limit=0;$date=[string]$job.fecha;$db=[string]$job.database_name
           if(-not [int]::TryParse([string]$job.cantidad,[ref]$limit) -or $limit -lt 1 -or $limit -gt 100 -or
