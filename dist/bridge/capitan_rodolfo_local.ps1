@@ -2071,6 +2071,82 @@ try {
           Send-Json $stream 500 @{error=('Error al consultar Cobros: '+$_.Exception.Message)}
         }
       }
+      elseif($req.Method -eq 'POST' -and $pathOnly -eq '/api/station/product-stock'){
+        # Procedimiento fijo, sin SQL libre. El rango se fabrica SOLO con digitos.
+        try{
+          $st=Ensure-ActiveSession
+          if($null -eq $st){Send-Json $stream 409 @{error='SQL desconectado.'};continue}
+          $d=$req.Body|ConvertFrom-Json;$id=0;$day=[datetime]::MinValue
+          $code=[string]$d.producto;$location=[string]$d.ubicacion
+          if(-not [int]::TryParse([string]$d.idEstacion,[ref]$id) -or $id -lt 1 -or
+             $code -notmatch '^[0-9]{1,10}$' -or $location -notin @('gondola','deposito','ambos') -or
+             -not [datetime]::TryParseExact([string]$d.fecha,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$day)){
+            Send-Json $stream 400 @{error='Producto, fecha, ubicacion o estacion invalidos.'};continue
+          }
+          $cn=$Sessions[$st.sessionId].connection;$db=[string]$st.database
+          if(-not $d.database_name -or $db -ine [string]$d.database_name){Send-Json $stream 403 @{error='La base local no coincide con la empresa vinculada.'};continue}
+          if(@(Get-StationOptions -Connection $cn -Database $db) -notcontains $id){Send-Json $stream 403 @{error='Estacion no autorizada en esta base.'};continue}
+          $cn.ChangeDatabase($db)
+          $sp='dbo.PA_ESTADISSTOCKAFECHAPORDEPOSITO'
+          $permission=$cn.CreateCommand()
+          $permission.CommandText="SELECT HAS_PERMS_BY_NAME(N'dbo.PA_ESTADISSTOCKAFECHAPORDEPOSITO',N'OBJECT',N'EXECUTE')"
+          try{$can=$permission.ExecuteScalar()}finally{$permission.Dispose()}
+          if($null -eq $can -or $can -is [DBNull] -or [int]$can -ne 1){Send-Json $stream 403 @{error='No hay permiso EXECUTE sobre el procedimiento de stock o no existe.'};continue}
+          $locations=if($location -eq 'ambos'){@('deposito','gondola')}else{@($location)}
+          $columns=@('_Ubicacion','_Resultado');$records=@();$seenSets=0
+          foreach($loc in $locations){
+            $locArg=if($loc -eq 'gondola'){2}else{1}
+            $cmd=$cn.CreateCommand();$cmd.CommandTimeout=25
+            $cmd.CommandText="EXEC dbo.PA_ESTADISSTOCKAFECHAPORDEPOSITO @Estacion, @Rango, 'PRODUCTOS', @Fecha, '', '', @Ubicacion, 1, 1, 1, 0;"
+            $null=$cmd.Parameters.Add('@Estacion',[System.Data.SqlDbType]::VarChar,12)
+            $cmd.Parameters['@Estacion'].Value=[string]$id
+            $null=$cmd.Parameters.Add('@Rango',[System.Data.SqlDbType]::VarChar,64)
+            $cmd.Parameters['@Rango'].Value=' BETWEEN '+$code+' AND '+$code
+            $null=$cmd.Parameters.Add('@Fecha',[System.Data.SqlDbType]::VarChar,10)
+            $cmd.Parameters['@Fecha'].Value=$day.ToString('dd/MM/yyyy',[Globalization.CultureInfo]::InvariantCulture)
+            $null=$cmd.Parameters.Add('@Ubicacion',[System.Data.SqlDbType]::Int)
+            $cmd.Parameters['@Ubicacion'].Value=$locArg
+            $reader=$null;$set=0
+            try{
+              $reader=$cmd.ExecuteReader()
+              do{
+                if($reader.FieldCount -eq 0){continue}
+                $set++;$seenSets++;$names=@()
+                for($k=0;$k -lt $reader.FieldCount;$k++){
+                  $name=[string]$reader.GetName($k)
+                  if(-not $name -or $names -contains $name -or $name -in @('_Ubicacion','_Resultado')){throw 'Columnas de stock ambiguas.'}
+                  $names+=($name)
+                  if($columns -notcontains $name){$columns+=($name)}
+                }
+                if($columns.Count -gt 300){throw 'Demasiadas columnas de stock.'}
+                while($reader.Read()){
+                  if($records.Count -ge 100){throw 'La consulta de stock supera 100 filas; no se devuelve un resultado parcial.'}
+                  $item=[ordered]@{_Ubicacion=$loc;_Resultado=$set}
+                  for($k=0;$k -lt $reader.FieldCount;$k++){
+                    $v=$reader.GetValue($k)
+                    if($v -is [DBNull]){$v=$null}
+                    elseif($v -is [datetime]){$v=$v.ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)}
+                    elseif($v -is [byte[]]){$v=[Convert]::ToBase64String($v)}
+                    elseif($v -is [long] -and [math]::Abs([double]$v) -gt 9007199254740991){$v=[string]$v}
+                    elseif($v -is [guid] -or $v -is [timespan] -or $v -is [datetimeoffset]){$v=[string]$v}
+                    $item[$names[$k]]=$v
+                  }
+                  $records+=([pscustomobject]$item)
+                }
+              }while($reader.NextResult())
+            }finally{if($reader){$reader.Close()};$cmd.Dispose()}
+            if($set -eq 0){throw 'El procedimiento de stock no devolvio un conjunto de resultados.'}
+          }
+          if($seenSets -eq 0){throw 'Sin conjuntos de resultados SQL.'}
+          $normalized=@()
+          foreach($record in $records){
+            $item=[ordered]@{}
+            foreach($name in $columns){$item[$name]=$record.$name}
+            $normalized+=([pscustomobject]$item)
+          }
+          Send-Json $stream 200 @{connected=$true;station=$id;database=$db;fecha=$day.ToString('yyyy-MM-dd');producto=$code;ubicacion=$location;count=$normalized.Count;columns=@($columns);rows=@($normalized);source=$sp;version=$Version}
+        }catch{Send-Json $stream 500 @{error='Fallo la consulta SQL de stock; no se devuelven datos parciales.'}}
+      }
       elseif($req.Method -eq 'POST' -and $pathOnly -eq '/api/station/dispatches-detail'){
         # SELECT TOP (@Cantidad) d.* FROM dbo.Despachos ... ORDER BY ID_DESPACHO ASC.
         # El permiso de estacion y la base vinculada son filtros obligatorios.
