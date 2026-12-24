@@ -37,6 +37,8 @@ jobs:
         run: node --test tests/conexion-unificada.test.js
       - name: Regression test — WhatsApp stock and collection
         run: node --test tests/whatsapp-product-stock.test.js tests/whatsapp-collection.test.js
+      - name: Regression test — directory of linked WhatsApp numbers
+        run: node --test tests/whatsapp-phone-directory.test.js
       - name: Prepare canonical GitHub source
         run: |
           mkdir -p dist
