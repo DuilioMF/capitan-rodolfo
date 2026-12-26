@@ -30,32 +30,61 @@ function Api([string]$token,[hashtable]$body){
   $json = ConvertTo-Json $body -Depth 7 -Compress
   return Invoke-RestMethod -Uri $QueueUrl -Method POST -Headers @{"x-doinglio-token"=$token} -Body $json -ContentType "application/json" -TimeoutSec 15
 }
-function Local-Bridge {
+function Local-Bridge([switch]$Reconnect) {
   # Preferir el conector conectado más nuevo si conviven versiones antiguas.
-  $best="";$bestVersion=-1
+  $best="";$bestVersion=-1;$candidate="";$candidateVersion=-1
   foreach($p in @(8787,8797,18787,27877,37877,48787,57877)){
     try {
       $health=Invoke-RestMethod -Uri ("http://127.0.0.1:"+$p+"/health") -TimeoutSec 1
-      if(-not $health.ok -or -not $health.connected){continue}
+      if(-not $health.ok){continue}
       $v=0;[int]::TryParse([string]$health.version,[ref]$v)|Out-Null
-      if($v -gt $bestVersion){$best="http://127.0.0.1:$p";$bestVersion=$v}
+      if($health.connected){if($v -gt $bestVersion){$best="http://127.0.0.1:$p";$bestVersion=$v}}elseif($health.profileSaved -and $v -gt $candidateVersion){$candidate="http://127.0.0.1:$p";$candidateVersion=$v}
     } catch {}
+  }
+  if(-not $best -and $Reconnect -and $candidate){
+    try {
+      $restore=Invoke-RestMethod -Uri ($candidate+'/api/reconnect-saved') -Method POST -ContentType 'application/json' -Body '{}' -TimeoutSec 30
+      if($restore.restored -and $restore.database){$best=$candidate;Log 'Conexión SQL restaurada con perfil guardado.'}
+    }catch{Log 'No se pudo restaurar SQL.'}
   }
   return $best
 }
+function Read-WorkerIntervals([string]$path) {
+  $defaults=@{SqlCheckSeconds=60;SupabasePollSeconds=30;RetrySeconds=60}
+  $values=$defaults.Clone()
+  try{
+    if(-not (Test-Path -LiteralPath $path)){
+      @('; Intervalos en segundos. Reiniciar worker para aplicar cambios.','[Connection]','SqlCheckSeconds=60','SupabasePollSeconds=30','RetrySeconds=60') | Set-Content -LiteralPath $path -Encoding UTF8
+    }
+    $section=''
+    foreach($line in (Get-Content -LiteralPath $path)){
+      $s=([string]$line).Trim()
+      if($s -match '^\[([^\]]+)\]$'){$section=$Matches[1];continue}
+      if($section -ne 'Connection' -or $s -notmatch '^([A-Za-z]+)\s*=\s*([^;#]+)'){continue}
+      $key=$Matches[1];$raw=$Matches[2].Trim()
+      if(-not $defaults.ContainsKey($key)){continue}
+      $n=0
+      if([int]::TryParse($raw,[ref]$n) -and $n -ge 1 -and $n -le 86400){$values[$key]=$n}
+      else{$values[$key]=$defaults[$key];Log ("Intervalo INI no válido: "+$key)}
+    }
+  }catch{Log 'No se pudo leer el INI; se usan intervalos predeterminados.'}
+  return $values
+}
 function Send-CapitanSignal([string]$token) {
   try {
-    $link=Get-Content (Join-Path $DataRoot 'doinglio_core_link.json') -Raw | ConvertFrom-Json
-    if(-not $link.installation_id -or $link.stations -notcontains 1){return}
-    $local=Local-Bridge
-    if(-not $local){return}
-    $state=Invoke-RestMethod -Uri ($local+'/api/station/ids') -TimeoutSec 10
-    if($state.connected -and $state.stations -contains 1 -and $state.database -in @('Maestros','SiSRL')){
-      Api $token @{action='station_signal';installation_id=[string]$link.installation_id;database_name=[string]$state.database;station_id=1;station_name=[string]$state.stationOneName} | Out-Null
+    $local=Local-Bridge -Reconnect
+    if(-not $local){Log 'Conector SQL no disponible; se reintentará.';return $false}
+    $state=Invoke-RestMethod -Uri ($local+'/api/station/ids') -TimeoutSec 20
+    if(-not $state.connected){return $false}
+    if(-not [string]::IsNullOrWhiteSpace($token) -and (Test-Path -LiteralPath (Join-Path $DataRoot 'doinglio_core_link.json'))){
+      $link=Get-Content -LiteralPath (Join-Path $DataRoot 'doinglio_core_link.json') -Raw | ConvertFrom-Json
+      if($link.installation_id -and $link.stations -contains 1 -and $state.stations -contains 1 -and $state.database -in @('Maestros','SiSRL')){
+        Api $token @{action='station_signal';installation_id=[string]$link.installation_id;database_name=[string]$state.database;station_id=1;station_name=[string]$state.stationOneName} | Out-Null
+      }
     }
-  } catch {Log 'No se pudo confirmar la estacion activa para WhatsApp.'}
+    return $true
+  } catch {Log 'No se pudo confirmar la estación activa para WhatsApp.';return $false}
 }
-$nextSignal=[datetime]::MinValue
 function Set-Count($value) {
   if($null -eq $value){return 0}
   if($value -is [array]){return $value.Count}
@@ -63,21 +92,34 @@ function Set-Count($value) {
   if($value.PSObject.Properties.Name -contains "resultSets"){return @($value.resultSets).Count}
   return 0
 }
-Log "Worker iniciado (consulta saliente Supabase; SQL no expuesto)"
+$intervals=Read-WorkerIntervals (Join-Path $DataRoot "capitan_rodolfo.ini")
+Log ("Worker iniciado (consulta saliente Supabase; SQL no expuesto). INI: SQL="+$intervals.SqlCheckSeconds+"s; Supabase="+$intervals.SupabasePollSeconds+"s; reintentos="+$intervals.RetrySeconds+"s")
+$nextSql=[datetime]::MinValue
+$nextClaim=[datetime]::MinValue
 try {
   while($true){
     $token=Read-Token
-    if([string]::IsNullOrWhiteSpace($token)){Start-Sleep -Seconds 30;continue}
+    if([datetime]::UtcNow -ge $nextSql){
+      $sqlOk=Send-CapitanSignal $token
+      if($sqlOk){Log 'Control SQL correcto.'}
+      $delay=if($sqlOk){$intervals.SqlCheckSeconds}else{$intervals.RetrySeconds}
+      $nextSql=[datetime]::UtcNow.AddSeconds($delay)
+    }
+    if([datetime]::UtcNow -lt $nextClaim){
+      $nextWake=if($nextSql -lt $nextClaim){$nextSql}else{$nextClaim}
+      $wait=[math]::Max(1,[int][math]::Ceiling(($nextWake-[datetime]::UtcNow).TotalSeconds))
+      Start-Sleep -Seconds $wait;continue
+    }
+    if([string]::IsNullOrWhiteSpace($token)){
+      $nextClaim=[datetime]::UtcNow.AddSeconds($intervals.RetrySeconds);continue
+    }
     try {
+      $nextClaim=[datetime]::UtcNow.AddSeconds($intervals.SupabasePollSeconds)
       $response=Api $token @{action="claim"}
+      if(-not $response.ok){throw 'La cola no confirmó el claim.'}
+      Log 'Consulta a cola Supabase correcta.'
       $job=$response.job
-      if($null -eq $job){
-        if($response.ok -and [datetime]::UtcNow -ge $nextSignal){
-          $nextSignal=[datetime]::UtcNow.AddSeconds(20)
-          Send-CapitanSignal $token
-        }
-        Start-Sleep -Seconds 8;continue
-      }
+      if($null -eq $job){continue}
       if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail","product_stock","collection_report") -or [int]$job.idEstacion -le 0){
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="Operación no permitida."} | Out-Null
         continue
@@ -268,7 +310,7 @@ try {
       }
     } catch {
       Log "Error de conexión con la cola. Nuevo intento posterior."
-      Start-Sleep -Seconds 20
+      $nextClaim=[datetime]::UtcNow.AddSeconds($intervals.RetrySeconds)
     }
   }
 } finally {if($locked){$mutex.ReleaseMutex()};$mutex.Dispose()}
