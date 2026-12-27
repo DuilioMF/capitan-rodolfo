@@ -78,30 +78,46 @@ function Read-WorkerIntervals([string]$path) {
   }catch{Log 'No se pudo leer el INI; se usan intervalos predeterminados.'}
   return $values
 }
-function Send-CapitanSignal([string]$token) {
+function Get-SafeApiError($record) {
+  $status='';$code=''
+  try{if($record.Exception.Response){$status=[string][int]$record.Exception.Response.StatusCode}}catch{}
+  try{$j=$record.ErrorDetails.Message|ConvertFrom-Json;if([string]$j.error -match '^[A-Z_0-9]{1,80}$'){$code=[string]$j.error}}catch{}
+  return ("HTTP "+$(if($status){$status}else{'sin respuesta'})+$(if($code){" / "+$code}else{''}))
+}
+function Check-CapitanSql {
   $script:route=$null
   try {
     $linkPath=Join-Path $DataRoot 'doinglio_core_link.json'
-    if(-not (Test-Path -LiteralPath $linkPath)){Log 'Instalacion sin vinculo; abrir Nucleo.';return $false}
+    if(-not (Test-Path -LiteralPath $linkPath)){Log 'Instalacion sin vinculo; abrir Nucleo > Conexion de nucleos.';return $false}
     $link=Get-Content -LiteralPath $linkPath -Raw|ConvertFrom-Json
-    if($link.linked -ne $true -or -not $link.installation_id -or -not $link.database -or -not $token){return $false}
+    if($link.linked -ne $true -or -not $link.installation_id -or -not $link.database){Log 'Vinculo SQL incompleto.';return $false}
     $local=Local-Bridge -Reconnect -ExpectedDatabase ([string]$link.database)
     if(-not $local){Log 'Base SQL vinculada no disponible.';return $false}
     $state=Invoke-RestMethod -Uri ($local+'/api/station/ids') -TimeoutSec 20
-    if(-not $state.connected -or [string]$state.database -ine [string]$link.database){return $false}
+    if(-not $state.connected -or [string]$state.database -ine [string]$link.database){Log 'Base SQL distinta o no conectada.';return $false}
     $stations=@($link.stations|ForEach-Object{[int]$_}|Where-Object{$state.stations -contains $_}|Sort-Object -Unique)
-    if(-not $stations.Count){return $false}
+    if(-not $stations.Count){Log 'Ninguna estacion vinculada encontrada en SQL.';return $false}
     $key=Get-DoingLioCoreDirectoryKey -Root $DataRoot -InstallationId ([string]$link.installation_id)
-    $directory=Api $token @{action='installation_phone_directory';installation_id=[string]$link.installation_id;phone=[string]$link.phone;database_name=[string]$state.database;station_ids=$stations;read_key=$key}
-    if(-not $directory.ok){return $false}
-    $script:route=@{installation_id=[string]$link.installation_id;database_name=[string]$state.database;read_key=$key}
-    foreach($station in $stations){
-      $label=if($station -eq 1){[string]$state.stationOneName}else{''}
-      $signal=Api $token @{action='station_signal';station_id=$station;station_name=$label}
-      if(-not $signal.ok){throw 'No se confirmo la estacion.'}
-    }
+    $script:route=@{installation_id=[string]$link.installation_id;database_name=[string]$state.database;read_key=$key;phone=[string]$link.phone;stations=$stations;stationOneName=[string]$state.stationOneName;verifiedAt=[datetime]::UtcNow}
     return $true
-  } catch {$script:route=$null;Log 'No se pudo confirmar instalacion SQL; no se tomaran pedidos.';return $false}
+  } catch {$script:route=$null;Log ('Fallo control SQL: '+(Get-SafeApiError $_));return $false}
+}
+function Send-CapitanSignal([string]$token) {
+  if([string]::IsNullOrWhiteSpace($token)){Log 'Falta sql_queue_token.dat o no se puede descifrar.';return $false}
+  if($null -eq $script:route){Log 'Supabase sin envio: SQL/vinculo no verificado.';return $false}
+  # No anunciar una comprobacion SQL demasiado antigua como si fuera una nueva.
+  if(([datetime]::UtcNow-$script:route.verifiedAt).TotalSeconds -gt [math]::Min(120,$intervals.SqlCheckSeconds+5)){Log 'Control SQL vencido; sin señal.';return $false}
+  try {
+    $directory=Api $token @{action='installation_phone_directory';installation_id=$script:route.installation_id;phone=$script:route.phone;database_name=$script:route.database_name;station_ids=@($script:route.stations);read_key=$script:route.read_key}
+    if(-not $directory.ok){Log 'Supabase rechazo la credencial de instalacion.';return $false}
+    foreach($station in @($script:route.stations)){
+      $label=if($station -eq 1){[string]$script:route.stationOneName}else{''}
+      $signal=Api $token @{action='station_signal';station_id=$station;station_name=$label}
+      if(-not $signal.ok){Log 'Supabase no confirmo station_signal.';return $false}
+    }
+    Log ('Senal Supabase confirmada: '+$script:route.database_name)
+    return $true
+  } catch {Log ('Envio Supabase rechazado: '+(Get-SafeApiError $_));return $false}
 }
 function Set-Count($value) {
   if($null -eq $value){return 0}
@@ -118,7 +134,7 @@ try {
   while($true){
     $token=Read-Token
     if([datetime]::UtcNow -ge $nextSql){
-      $sqlOk=Send-CapitanSignal $token
+      $sqlOk=Check-CapitanSql
       if($sqlOk){Log 'Control SQL correcto.'}
       $delay=if($sqlOk){$intervals.SqlCheckSeconds}else{$intervals.RetrySeconds}
       $nextSql=[datetime]::UtcNow.AddSeconds($delay)
@@ -128,7 +144,7 @@ try {
       $wait=[math]::Max(1,[int][math]::Ceiling(($nextWake-[datetime]::UtcNow).TotalSeconds))
       Start-Sleep -Seconds $wait;continue
     }
-    if([string]::IsNullOrWhiteSpace($token) -or $null -eq $script:route){
+    if(-not (Send-CapitanSignal $token)){
       $nextClaim=[datetime]::UtcNow.AddSeconds($intervals.RetrySeconds);continue
     }
     try {
@@ -328,7 +344,7 @@ try {
         try{Api $token @{action="complete";id=$job.id;ok=$false;reply_text=$reply} | Out-Null}catch{Log ("No se pudo registrar fallo en la cola: "+$job.id)}
       }
     } catch {
-      Log "Error de conexión con la cola. Nuevo intento posterior."
+      Log ("Error de conexion con cola: "+(Get-SafeApiError $_)+". Nuevo intento posterior.")
       $nextClaim=[datetime]::UtcNow.AddSeconds($intervals.RetrySeconds)
     }
   }
