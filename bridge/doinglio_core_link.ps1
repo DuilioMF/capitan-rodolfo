@@ -85,13 +85,16 @@ function Set-DoingLioCoreLink {
   }
   $id=if($null -ne $saved -and [string]$saved.installation_id){[string]$saved.installation_id}else{[guid]::NewGuid().ToString()}
   $local=@{installation_id=$id;phone=$phone;stations=$stations;database=$Database;linked=($null -ne $saved -and $saved.linked -eq $true)}
-  # Persistir ID antes de la llamada para evitar duplicados por reintentos.
-  [IO.File]::WriteAllText($path,($local|ConvertTo-Json -Compress),[Text.Encoding]::UTF8)
+  # Persistir solamente la identidad confirmada por Supabase.
   $token=Get-DoingLioCoreWorkerToken -Root $Root
   try {
     $body=@{action='link_installation';installation_id=$id;phone=$phone;station_ids=$stations;database_name=$Database;confirmed=$true}|ConvertTo-Json -Depth 4 -Compress
     $response=Invoke-RestMethod -Uri 'https://pddsehshgfynpmibjqhj.supabase.co/functions/v1/doinglio-sql-queue' -Method POST -Headers @{'x-doinglio-token'=$token} -ContentType 'application/json' -Body $body -TimeoutSec 20
     if($response.ok -ne $true -or $response.linked -ne $true){throw 'DoingLio no confirmo el vinculo.'}
+    $canonical=[string]$response.installation_id
+    $validated=[guid]::Empty
+    if(-not [guid]::TryParse($canonical,[ref]$validated)){throw 'DoingLio no devolvio un identificador valido.'}
+    $local.installation_id=$canonical
     $local.linked=$true
     [IO.File]::WriteAllText($path,($local|ConvertTo-Json -Compress),[Text.Encoding]::UTF8)
     return @{ok=$true;linked=$true;stationIds=$stations;phoneLast3=$phone.Substring($phone.Length-3)}
