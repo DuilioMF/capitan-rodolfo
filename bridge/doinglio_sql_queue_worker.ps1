@@ -7,6 +7,8 @@ $ErrorActionPreference = "Stop"
 if(-not (Test-Path $DataRoot)){New-Item -ItemType Directory -Path $DataRoot -Force | Out-Null}
 $tokenPath = Join-Path $DataRoot "sql_queue_token.dat"
 $logPath = Join-Path $DataRoot "sql_queue_worker.log"
+$script:route=$null
+. (Join-Path $PSScriptRoot 'doinglio_core_link.ps1')
 $mutex = New-Object System.Threading.Mutex($false,"Local\DoingLioCapitanSqlQueueWorker")
 $locked = $false
 try { $locked = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
@@ -27,10 +29,16 @@ function Read-Token {
   } catch {return ""}
 }
 function Api([string]$token,[hashtable]$body){
+  if($body.action -in @('claim','complete','station_signal')){
+    if($null -eq $script:route){throw 'No hay instalacion SQL verificada.'}
+    $body.installation_id=$script:route.installation_id
+    $body.database_name=$script:route.database_name
+    $body.read_key=$script:route.read_key
+  }
   $json = ConvertTo-Json $body -Depth 7 -Compress
   return Invoke-RestMethod -Uri $QueueUrl -Method POST -Headers @{"x-doinglio-token"=$token} -Body $json -ContentType "application/json" -TimeoutSec 15
 }
-function Local-Bridge([switch]$Reconnect) {
+function Local-Bridge([switch]$Reconnect,[string]$ExpectedDatabase="") {
   # Preferir el conector conectado más nuevo si conviven versiones antiguas.
   $best="";$bestVersion=-1;$candidate="";$candidateVersion=-1
   foreach($p in @(8787,8797,18787,27877,37877,48787,57877)){
@@ -38,13 +46,13 @@ function Local-Bridge([switch]$Reconnect) {
       $health=Invoke-RestMethod -Uri ("http://127.0.0.1:"+$p+"/health") -TimeoutSec 1
       if(-not $health.ok){continue}
       $v=0;[int]::TryParse([string]$health.version,[ref]$v)|Out-Null
-      if($health.connected){if($v -gt $bestVersion){$best="http://127.0.0.1:$p";$bestVersion=$v}}elseif($health.profileSaved -and $v -gt $candidateVersion){$candidate="http://127.0.0.1:$p";$candidateVersion=$v}
+      if($health.connected -and (-not $ExpectedDatabase -or [string]$health.database -ieq $ExpectedDatabase)){if($v -gt $bestVersion){$best="http://127.0.0.1:$p";$bestVersion=$v}}elseif($health.profileSaved -and $v -gt $candidateVersion){$candidate="http://127.0.0.1:$p";$candidateVersion=$v}
     } catch {}
   }
   if(-not $best -and $Reconnect -and $candidate){
     try {
       $restore=Invoke-RestMethod -Uri ($candidate+'/api/reconnect-saved') -Method POST -ContentType 'application/json' -Body '{}' -TimeoutSec 30
-      if($restore.restored -and $restore.database){$best=$candidate;Log 'Conexión SQL restaurada con perfil guardado.'}
+      if($restore.restored -and $restore.database -and (-not $ExpectedDatabase -or [string]$restore.database -ieq $ExpectedDatabase)){$best=$candidate;Log 'Conexión SQL restaurada con perfil guardado.'}
     }catch{Log 'No se pudo restaurar SQL.'}
   }
   return $best
@@ -71,19 +79,29 @@ function Read-WorkerIntervals([string]$path) {
   return $values
 }
 function Send-CapitanSignal([string]$token) {
+  $script:route=$null
   try {
-    $local=Local-Bridge -Reconnect
-    if(-not $local){Log 'Conector SQL no disponible; se reintentará.';return $false}
+    $linkPath=Join-Path $DataRoot 'doinglio_core_link.json'
+    if(-not (Test-Path -LiteralPath $linkPath)){Log 'Instalacion sin vinculo; abrir Nucleo.';return $false}
+    $link=Get-Content -LiteralPath $linkPath -Raw|ConvertFrom-Json
+    if($link.linked -ne $true -or -not $link.installation_id -or -not $link.database -or -not $token){return $false}
+    $local=Local-Bridge -Reconnect -ExpectedDatabase ([string]$link.database)
+    if(-not $local){Log 'Base SQL vinculada no disponible.';return $false}
     $state=Invoke-RestMethod -Uri ($local+'/api/station/ids') -TimeoutSec 20
-    if(-not $state.connected){return $false}
-    if(-not [string]::IsNullOrWhiteSpace($token) -and (Test-Path -LiteralPath (Join-Path $DataRoot 'doinglio_core_link.json'))){
-      $link=Get-Content -LiteralPath (Join-Path $DataRoot 'doinglio_core_link.json') -Raw | ConvertFrom-Json
-      if($link.installation_id -and $link.stations -contains 1 -and $state.stations -contains 1 -and $state.database -in @('Maestros','SiSRL')){
-        Api $token @{action='station_signal';installation_id=[string]$link.installation_id;database_name=[string]$state.database;station_id=1;station_name=[string]$state.stationOneName} | Out-Null
-      }
+    if(-not $state.connected -or [string]$state.database -ine [string]$link.database){return $false}
+    $stations=@($link.stations|ForEach-Object{[int]$_}|Where-Object{$state.stations -contains $_}|Sort-Object -Unique)
+    if(-not $stations.Count){return $false}
+    $key=Get-DoingLioCoreDirectoryKey -Root $DataRoot -InstallationId ([string]$link.installation_id)
+    $directory=Api $token @{action='installation_phone_directory';installation_id=[string]$link.installation_id;phone=[string]$link.phone;database_name=[string]$state.database;station_ids=$stations;read_key=$key}
+    if(-not $directory.ok){return $false}
+    $script:route=@{installation_id=[string]$link.installation_id;database_name=[string]$state.database;read_key=$key}
+    foreach($station in $stations){
+      $label=if($station -eq 1){[string]$state.stationOneName}else{''}
+      $signal=Api $token @{action='station_signal';station_id=$station;station_name=$label}
+      if(-not $signal.ok){throw 'No se confirmo la estacion.'}
     }
     return $true
-  } catch {Log 'No se pudo confirmar la estación activa para WhatsApp.';return $false}
+  } catch {$script:route=$null;Log 'No se pudo confirmar instalacion SQL; no se tomaran pedidos.';return $false}
 }
 function Set-Count($value) {
   if($null -eq $value){return 0}
@@ -110,7 +128,7 @@ try {
       $wait=[math]::Max(1,[int][math]::Ceiling(($nextWake-[datetime]::UtcNow).TotalSeconds))
       Start-Sleep -Seconds $wait;continue
     }
-    if([string]::IsNullOrWhiteSpace($token)){
+    if([string]::IsNullOrWhiteSpace($token) -or $null -eq $script:route){
       $nextClaim=[datetime]::UtcNow.AddSeconds($intervals.RetrySeconds);continue
     }
     try {
@@ -124,7 +142,8 @@ try {
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="Operación no permitida."} | Out-Null
         continue
       }
-      $base=Local-Bridge
+      if([string]$job.installation_id -ne [string]$script:route.installation_id -or [string]$job.database_name -ine [string]$script:route.database_name){Log "Pedido fuera de instalacion; rechazado localmente.";continue}
+      $base=Local-Bridge -ExpectedDatabase ([string]$script:route.database_name)
       if(-not $base){
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="El conector local no está disponible. Revisá Núcleo → Datos."} | Out-Null
         continue
