@@ -66,8 +66,14 @@ function Get-DoingLioCoreStatus {
     workerTokenInstalled=(Test-Path (Join-Path $Root 'sql_queue_token.dat'));
     linked=($null -ne $saved -and $saved.linked -eq $true);
     linkedPhone=$masked;
-    savedAdmin=$(if($saved.linked -eq $true -and $digits -match '^\d{9,15}
-    linkedStations=$(if($null -ne $saved -and $saved.linked -eq $true){@($saved.stations)}else{@()})
+    savedAdmin=$(if($saved.linked -eq $true -and $digits -match '^\d{9,15}$' -and (-not $Database -or $saved.database -ieq $Database)){$digits}else{''})
+    savedDatabase=[string]$saved.database
+    signalConfirmed=$(try{
+      $receipt=Get-Content -LiteralPath (Join-Path $Root 'station_signal.json') -Raw -ErrorAction Stop|ConvertFrom-Json
+      $age=([datetime]::UtcNow.Ticks-[long]$receipt.ticks)/10000000
+      [bool]($SqlConnected -and $directory.state -eq 'verified' -and $receipt.id -eq $saved.installation_id -and $receipt.db -ieq $Database -and $age -ge 0 -and $age -lt 150 -and (@($receipt.stations|Sort-Object) -join ',') -eq (@($saved.stations|Sort-Object) -join ','))
+    }catch{$false})
+    linkedStations=@(if($null -ne $saved -and $saved.linked -eq $true){$saved.stations})
   }
 }
 function Set-DoingLioCoreLink {
@@ -105,44 +111,18 @@ function Set-DoingLioCoreLink {
     return @{ok=$true;linked=$true;stationIds=$stations;phoneLast3=$phone.Substring($phone.Length-3)}
   } finally {$token=''}
 }
- -and (-not $Database -or $saved.database -ieq $Database)){$digits}else{''})
-    savedDatabase=[string]$saved.database
-    signalConfirmed=$(try{
-      $receipt=Get-Content -LiteralPath (Join-Path $Root 'station_signal.json') -Raw -ErrorAction Stop|ConvertFrom-Json
-      $age=([datetime]::UtcNow.Ticks-[long]$receipt.ticks)/10000000
-      [bool]($SqlConnected -and $directory.state -eq 'verified' -and $receipt.id -eq $saved.installation_id -and $receipt.db -ieq $Database -and $age -ge 0 -and $age -lt 150 -and (@($receipt.stations|Sort-Object) -join ',') -eq (@($saved.stations|Sort-Object) -join ','))
-    }catch{$false})
-    linkedStations=$(if($null -ne $saved -and $saved.linked -eq $true){@($saved.stations)}else{@()})
+function Resolve-CapitanDataRoot {
+  param([string]$DefaultRoot,[string]$Folder=$PSScriptRoot)
+  $ini=Join-Path (Split-Path -Parent $Folder) 'capitan_rutas.ini'
+  if(-not (Test-Path -LiteralPath $ini)){return $DefaultRoot}
+  $paths=$false
+  foreach($line in (Get-Content -LiteralPath $ini -Encoding UTF8 -ErrorAction Stop)){
+    if($line -match '^\s*\[([^\]]+)\]\s*$'){$paths=$Matches[1] -eq 'Paths';continue}
+    if($paths -and $line -match '^\s*CarpetaBase\s*=(.*)$'){
+      $root=$Matches[1].Trim().Trim('"')
+      if($root -notmatch '^[A-Za-z]:\\' -or $root -match '[*?\[\]]'){throw 'CarpetaBase invalida'}
+      return [IO.Path]::Combine([IO.Path]::GetFullPath($root),'DoingLio\data\capitan')
+    }
   }
-}
-function Set-DoingLioCoreLink {
-  param([string]$Root,[string]$Phone,[int[]]$Selected,[int[]]$Available,[string]$Database,[bool]$Confirmed)
-  $phone=($Phone -replace '[^0-9]','')
-  if($phone -notmatch '^\d{9,15}$' -or -not $Confirmed){throw 'Indica el telefono completo y confirma la vinculacion.'}
-  $stations=@($Selected|Sort-Object -Unique)
-  if($stations.Count -lt 1 -or $stations.Count -gt 64){throw 'Selecciona al menos una estacion.'}
-  foreach($id in $stations){if($id -lt 1 -or $Available -notcontains $id){throw 'Hay una estacion que no pertenece a esta base SQL.'}}
-  if([string]::IsNullOrWhiteSpace($Database)){throw 'Primero conecta SQL desde Nucleo > Datos.'}
-  $path=Join-Path $Root 'doinglio_core_link.json'
-  $saved=$null
-  if(Test-Path $path){try{$saved=Get-Content $path -Raw | ConvertFrom-Json}catch{}}
-  if($null -ne $saved -and $saved.linked -eq $true -and [string]$saved.phone -ne $phone){
-    throw 'Este nucleo ya esta vinculado a otro administrador. No se permite cambiarlo sin desvinculacion.'
-  }
-  $id=if($null -ne $saved -and [string]$saved.installation_id){[string]$saved.installation_id}else{[guid]::NewGuid().ToString()}
-  $local=@{installation_id=$id;phone=$phone;stations=$stations;database=$Database;linked=($null -ne $saved -and $saved.linked -eq $true)}
-  # Persistir solamente la identidad confirmada por Supabase.
-  $token=Get-DoingLioCoreWorkerToken -Root $Root
-  try {
-    $body=@{action='link_installation';installation_id=$id;phone=$phone;station_ids=$stations;database_name=$Database;confirmed=$true}|ConvertTo-Json -Depth 4 -Compress
-    $response=Invoke-RestMethod -Uri 'https://pddsehshgfynpmibjqhj.supabase.co/functions/v1/doinglio-sql-queue' -Method POST -Headers @{'x-doinglio-token'=$token} -ContentType 'application/json' -Body $body -TimeoutSec 20
-    if($response.ok -ne $true -or $response.linked -ne $true){throw 'DoingLio no confirmo el vinculo.'}
-    $canonical=[string]$response.installation_id
-    $validated=[guid]::Empty
-    if(-not [guid]::TryParse($canonical,[ref]$validated)){throw 'DoingLio no devolvio un identificador valido.'}
-    $local.installation_id=$canonical
-    $local.linked=$true
-    [IO.File]::WriteAllText($path,($local|ConvertTo-Json -Compress),[Text.Encoding]::UTF8)
-    return @{ok=$true;linked=$true;stationIds=$stations;phoneLast3=$phone.Substring($phone.Length-3)}
-  } finally {$token=''}
+  throw 'Falta CarpetaBase en capitan_rutas.ini'
 }

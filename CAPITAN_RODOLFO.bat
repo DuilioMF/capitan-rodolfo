@@ -32,16 +32,26 @@ echo Carpeta local: %APPROOT%
 echo Actualizando conector...
 echo.
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Invoke-WebRequest -UseBasicParsing '%RAW%/bridge/capitan_rodolfo_local.ps1?v=%CACHEBUST%' -OutFile '%BRIDGE%'; Invoke-WebRequest -UseBasicParsing '%RAW%/bridge/doinglio_sql_queue_worker.ps1?v=%CACHEBUST%' -OutFile '%SQL_WORKER%'; Invoke-WebRequest -UseBasicParsing '%RAW%/bridge/doinglio_core_link.ps1?v=%CACHEBUST%' -OutFile '%CORE_LINK%'; Invoke-WebRequest -UseBasicParsing '%RAW%/bridge/stop_stale_capitan.ps1?v=%CACHEBUST%' -OutFile '%STOPPER%'; Invoke-WebRequest -UseBasicParsing '%RAW%/VERSION?v=%CACHEBUST%' -OutFile '%VERSION_FILE%'; Invoke-WebRequest -UseBasicParsing '%RAW%/sp_allowlist.json?v=%CACHEBUST%' -OutFile '%ALLOWLIST%'" >>"%LOG%" 2>&1
-if errorlevel 1 goto :error
+set "STAGE=%APPROOT%\pending-%CACHEBUST%"
+set "BACKUP=%APPROOT%\backup-%CACHEBUST%"
+set "ROUTE_INI=%~dp0capitan_rutas.ini"
+if exist "%STAGE%" goto :invalid
+if exist "%BACKUP%" goto :invalid
+mkdir "%STAGE%\bridge" || goto :invalid
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Invoke-WebRequest -UseBasicParsing '%RAW%/bridge/capitan_rodolfo_local.ps1?v=%CACHEBUST%' -OutFile '%STAGE%\bridge\capitan_rodolfo_local.ps1'; Invoke-WebRequest -UseBasicParsing '%RAW%/bridge/doinglio_sql_queue_worker.ps1?v=%CACHEBUST%' -OutFile '%STAGE%\bridge\doinglio_sql_queue_worker.ps1'; Invoke-WebRequest -UseBasicParsing '%RAW%/bridge/doinglio_core_link.ps1?v=%CACHEBUST%' -OutFile '%STAGE%\bridge\doinglio_core_link.ps1'; Invoke-WebRequest -UseBasicParsing '%RAW%/bridge/stop_stale_capitan.ps1?v=%CACHEBUST%' -OutFile '%STAGE%\bridge\stop_stale_capitan.ps1'; Invoke-WebRequest -UseBasicParsing '%RAW%/VERSION?v=%CACHEBUST%' -OutFile '%STAGE%\VERSION'; Invoke-WebRequest -UseBasicParsing '%RAW%/sp_allowlist.json?v=%CACHEBUST%' -OutFile '%STAGE%\sp_allowlist.json'" >>"%LOG%" 2>&1
+if errorlevel 1 goto :invalid
 echo [%date% %time%] Descargando interfaz local de Capitan >>"%LOG%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $files=@('index.html','nucleo.html','conexion-sql.html','mapa-vivo.html','documentos.html','theme.css','theme.js','connection-manager.js','cobros.css','cobros.js','brain-davinci.svg','CAPITAN_RODOLFO.bat','assets/capitan-rodolfo-mapa-vivo.svg','verificable/verified-circuit.js','sql/PA_CapitanRodolfo_CircuitoEstacion.sql','sql/INSTALAR_Y_HABILITAR_CIRCUITO.sql'); foreach($f in $files){$target=Join-Path '%APPROOT%' ($f -replace '/','\');$dir=Split-Path -Parent $target;if($dir -and -not (Test-Path $dir)){New-Item -ItemType Directory -Path $dir -Force|Out-Null};Invoke-WebRequest -UseBasicParsing ('%RAW%/'+$f+'?v=%CACHEBUST%') -OutFile $target}" >>"%LOG%" 2>&1
-if errorlevel 1 goto :error
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $files=@('index.html','nucleo.html','conexion-sql.html','mapa-vivo.html','documentos.html','theme.css','theme.js','connection-manager.js','cobros.css','cobros.js','brain-davinci.svg','CAPITAN_RODOLFO.bat','assets/capitan-rodolfo-mapa-vivo.svg','verificable/verified-circuit.js','sql/PA_CapitanRodolfo_CircuitoEstacion.sql','sql/INSTALAR_Y_HABILITAR_CIRCUITO.sql'); foreach($f in $files){$target=Join-Path '%STAGE%' ($f -replace '/','\');$dir=Split-Path -Parent $target;if($dir -and -not (Test-Path $dir)){New-Item -ItemType Directory -Path $dir -Force|Out-Null};Invoke-WebRequest -UseBasicParsing ('%RAW%/'+$f+'?v=%CACHEBUST%') -OutFile $target}" >>"%LOG%" 2>&1
+if errorlevel 1 goto :invalid
 echo [%date% %time%] Verificando sintaxis PowerShell antes de reiniciar servicios >>"%LOG%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; foreach($f in @('%BRIDGE%','%SQL_WORKER%','%CORE_LINK%','%STOPPER%')){$tok=$null;$errs=$null;$null=[System.Management.Automation.Language.Parser]::ParseFile($f,[ref]$tok,[ref]$errs);if($errs.Count -gt 0){foreach($e in $errs){Write-Output ($f+': '+$e.Message)};exit 1}}" >>"%LOG%" 2>&1
-if errorlevel 1 goto :error
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; foreach($f in @('%STAGE%\bridge\capitan_rodolfo_local.ps1','%STAGE%\bridge\doinglio_sql_queue_worker.ps1','%STAGE%\bridge\doinglio_core_link.ps1','%STAGE%\bridge\stop_stale_capitan.ps1')){$tok=$null;$errs=$null;$null=[System.Management.Automation.Language.Parser]::ParseFile($f,[ref]$tok,[ref]$errs);if($errs.Count -gt 0){foreach($e in $errs){Write-Output ($f+': '+$e.Message)};exit 1}}" >>"%LOG%" 2>&1
+if errorlevel 1 goto :invalid
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop';$dir=$env:STAGE;$v=(Get-Content -LiteralPath ($dir+'\VERSION') -Raw).Trim();if($v -notmatch '^\d+$'){throw 'VERSION invalida'};foreach($f in Get-ChildItem -LiteralPath $dir -Recurse -File){if($f.Length -eq 0){throw $f.Name};if($f.Extension -eq '.html' -and -not (Get-Content -Raw -LiteralPath $f.FullName).Contains('data-capitan-build='+[char]34+$v+[char]34)){throw $f.Name}};if(Test-Path -LiteralPath $env:ROUTE_INI){Copy-Item -LiteralPath $env:ROUTE_INI -Destination $dir;. ($dir+'\bridge\doinglio_core_link.ps1');$null=Resolve-CapitanDataRoot '' ($dir+'\bridge')};foreach($f in Get-ChildItem -LiteralPath $dir -Recurse -File){$rel=$f.FullName.Substring($dir.Length+1);$src=Join-Path $env:APPROOT $rel;if(Test-Path -LiteralPath $src){$dest=Join-Path $env:BACKUP $rel;[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))|Out-Null;[IO.File]::Copy($src,$dest)}}" >>"%LOG%" 2>&1
+if errorlevel 1 goto :invalid
+robocopy "%STAGE%" "%APPROOT%" /E /IS /IT /R:1 /W:1 >>"%LOG%"
+if errorlevel 8 goto :rollback
 for /f "usebackq delims=" %%V in ("%VERSION_FILE%") do if not defined EXPECTED_VERSION set "EXPECTED_VERSION=%%V"
-if not defined EXPECTED_VERSION goto :error
+if not defined EXPECTED_VERSION goto :rollback
 
 schtasks /End /TN "%TASK%" >nul 2>nul
 schtasks /Delete /F /TN "%TASK%" >nul 2>nul
@@ -74,9 +84,19 @@ if defined ACTIVE_PORT (
   exit /b 0
 )
 
+:rollback
+echo ERROR: actualizacion incompleta. Restaurando archivos anteriores >>"%LOG%"
+if not exist "%BACKUP%\VERSION" goto :error
+powershell -NoProfile -ExecutionPolicy Bypass -File "%STOPPER%" >>"%LOG%" 2>&1
+robocopy "%BACKUP%" "%APPROOT%" /E /IS /IT /R:1 /W:1 >>"%LOG%"
+if errorlevel 8 goto :error
+if exist "%STAGE%\capitan_rutas.ini" if not exist "%BACKUP%\capitan_rutas.ini" del "%APPROOT%\capitan_rutas.ini"
+start "" powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%SQL_WORKER%"
+start "" powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%BRIDGE%" -AppDir "%APPROOT%"
+goto :error
+:invalid
+echo ERROR: paquete rechazado antes de reemplazar la instalacion >>"%LOG%"
 :error
-echo [%date% %time%] ERROR: no respondio ningun puerto >>"%LOG%"
-echo.
 echo No se pudo instalar o iniciar el conector SQL.
 echo Log: %LOG%
 echo No se borraron las credenciales guardadas.
