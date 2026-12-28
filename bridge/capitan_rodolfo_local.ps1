@@ -27,7 +27,7 @@ $ActiveSessionId = $null
 # Datos persistentes fuera del codigo. Git puede actualizar el programa sin tocar la conexion.
 $DataRoot = "C:\Sistemas\DoingLio\data\capitan"
 $CoreLinkScript=Join-Path $PSScriptRoot 'doinglio_core_link.ps1'
-if(Test-Path $CoreLinkScript){. $CoreLinkScript}
+if(Test-Path $CoreLinkScript){. $CoreLinkScript; $DataRoot=Resolve-CapitanDataRoot $DataRoot $PSScriptRoot}
 if(-not (Test-Path $DataRoot)){ New-Item -ItemType Directory -Path $DataRoot -Force | Out-Null }
 $ProfilePath = Join-Path $DataRoot "conexion.json"
 $PasswordPath = Join-Path $DataRoot "credenciales.dat"
