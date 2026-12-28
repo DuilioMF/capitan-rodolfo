@@ -274,6 +274,15 @@ html[data-theme="light"] .nucleus .nucleus-head p{color:var(--muted)!important}
   function message(text){status.textContent=text}
   function showPhones(data){
     verifiedPhones.replaceChildren();verifiedPhones.hidden=true;
+    if(data?.linked){
+      verifiedPhones.hidden=false;
+      const summary=document.createElement('div');
+      const admin=/^\d{9,15}$/.test(data.savedAdmin)?'+'+data.savedAdmin:data.linkedPhone;
+      const online=data.signalConfirmed===true&&data.sqlConnected&&data.phonesStatus==='verified';
+      summary.textContent=(online?'Conectado · señal confirmada':'Sin conexión confirmada')+' · Administrador guardado '+(admin||'sin verificar')+' · Base '+(data.savedDatabase||data.database||'sin identificar')+' · Estación '+(data.linkedStations||[]).join(', ');
+      verifiedPhones.appendChild(summary);
+      if(!phone.value&&/^\d{9,15}$/.test(data.savedAdmin))phone.value=data.savedAdmin;
+    }
     if(data?.phonesStatus!=='verified')return;
     verifiedPhones.hidden=false;
     const header=document.createElement('strong');header.textContent='WhatsApp asociado a '+data.database;verifiedPhones.appendChild(header);
@@ -332,6 +341,7 @@ html[data-theme="light"] .nucleus .nucleus-head p{color:var(--muted)!important}
       else message(lastError||'No encuentro un servicio v'+document.body.dataset.capitanBuild+' compatible. Descargá e iniciá el instalador desde Datos.');
       return;
     }
+    showPhones(last);
     if(!last.sqlConnected){message('Servicio v'+last.version+' encontrado, pero SQL está desconectado. Abrí Datos para restaurar la conexión.');return}
     if(!last.workerTokenInstalled){message('SQL conectado; falta instalar la credencial protegida del servicio de DoingLio.');return}
     if(last.sqlError){message(last.sqlError);choices.textContent='No se detectaron estaciones. Revisá Datos.';return}
@@ -348,7 +358,7 @@ html[data-theme="light"] .nucleus .nucleus-head p{color:var(--muted)!important}
       choices.textContent='No se detectaron estaciones.';
       message('SQL conectado a '+last.database+', pero no se detectaron estaciones. Revisá ParamStock desde Datos.');return;
     }
-    if(last.linked&&last.phonesStatus==='verified'){message('Vinculación verificada con DoingLio. Base '+last.database+'. Estaciones: '+last.linkedStations.join(', ')+'.');showPhones(last)}
+    if(last.linked&&last.phonesStatus==='verified'){message('Teléfono verificado por DoingLio. Base '+last.database+'. Estaciones: '+last.linkedStations.join(', ')+'.');showPhones(last)}
     else if(last.linked)message('Hay un vínculo local, pero no se pudo verificar los teléfonos en DoingLio. Actualizá el estado. Base '+last.database+'.');
     else message('Sin teléfono asociado en esta instalación. Base '+last.database+'. Elegí las estaciones y confirmá la vinculación.');
     redraw();
@@ -367,5 +377,17 @@ html[data-theme="light"] .nucleus .nucleus-head p{color:var(--muted)!important}
   });
   phone.addEventListener('input',redraw);confirm.addEventListener('change',redraw);
   refresh.addEventListener('click',load);load();
+  setInterval(async()=>{
+    if(busy||!base||!last?.linked||document.hidden)return;
+    const current=last;
+    try{
+      const response=await request(base,'/api/doinglio/status');
+      const data=await response.json();
+      if(!response.ok||!data.ok)throw Error();
+      if(!busy&&last===current)showPhones(data);
+    }catch{
+      if(!busy&&last===current)showPhones({...current,phonesStatus:'unverified',signalConfirmed:false});
+    }
+  },30000);
 })();
 </script></body></html>
