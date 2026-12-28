@@ -115,6 +115,10 @@ function Send-CapitanSignal([string]$token) {
       $signal=Api $token @{action='station_signal';station_id=$station;station_name=$label}
       if(-not $signal.ok){Log 'Supabase no confirmo station_signal.';return $false}
     }
+    try{
+      $receipt=@{ticks=[datetime]::UtcNow.Ticks;id=$script:route.installation_id;db=$script:route.database_name;stations=@($script:route.stations)}
+      [IO.File]::WriteAllText((Join-Path $DataRoot 'station_signal.json'),($receipt|ConvertTo-Json -Compress),[Text.Encoding]::UTF8)
+    }catch{Log 'No se pudo guardar confirmacion local de la estacion.'}
     Log ('Senal Supabase confirmada: '+$script:route.database_name)
     return $true
   } catch {Log ('Envio Supabase rechazado: '+(Get-SafeApiError $_));return $false}
