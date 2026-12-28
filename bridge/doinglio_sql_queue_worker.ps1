@@ -3,12 +3,14 @@ param(
  [string]$QueueUrl = "https://pddsehshgfynpmibjqhj.supabase.co/functions/v1/doinglio-sql-queue"
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'doinglio_core_link.ps1')
+if(-not $PSBoundParameters.ContainsKey('DataRoot')){$DataRoot=Resolve-CapitanDataRoot $DataRoot $PSScriptRoot}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 if(-not (Test-Path $DataRoot)){New-Item -ItemType Directory -Path $DataRoot -Force | Out-Null}
 $tokenPath = Join-Path $DataRoot "sql_queue_token.dat"
 $logPath = Join-Path $DataRoot "sql_queue_worker.log"
 $script:route=$null
-. (Join-Path $PSScriptRoot 'doinglio_core_link.ps1')
+
 $mutex = New-Object System.Threading.Mutex($false,"Local\DoingLioCapitanSqlQueueWorker")
 $locked = $false
 try { $locked = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
