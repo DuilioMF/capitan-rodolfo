@@ -1,0 +1,26 @@
+name: Capitan Windows PowerShell
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($file in 'doinglio_core_link','capitan_rodolfo_local','doinglio_sql_queue_worker','stop_stale_capitan'){
+            $t=$null
+            $e=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "bridge/$file.ps1").Path,[ref]$t,[ref]$e)
+            if($e.Count){throw ($e | Out-String)}
+          }
+          . ./bridge/doinglio_core_link.ps1
+          $root=Join-Path $env:RUNNER_TEMP 'QA Si SRL'
+          New-Item -ItemType Directory -Path "$root/bridge" -Force | Out-Null
+          @('[Paths]','CarpetaBase=C:\Sistemas Si SRL')|Set-Content "$root/capitan_rutas.ini"
+          if((Resolve-CapitanDataRoot 'unused' "$root/bridge") -ne 'C:\Sistemas Si SRL\DoingLio\data\capitan'){throw 'Ruta incorrecta'}
+          @{linked=$true;phone='5490000000112';database='Sim';stations=@(1)}|ConvertTo-Json|Set-Content "$root/doinglio_core_link.json"
+          $status=Get-DoingLioCoreStatus $root $false 'Sim' @(1)
+          if($status.savedAdmin -ne '5490000000112' -or $status.signalConfirmed -or $status.linkedStations -isnot [array]){throw 'Estado incorrecto'}
