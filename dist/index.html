@@ -73,7 +73,7 @@ h1 em{font-weight:500;color:#d9ae65}
 }
 .voice:before{content:"";position:absolute;width:180px;height:180px;border:1px solid #d5ae6830;border-radius:50%;right:-55px;top:-55px}
 .voice:after{content:"";position:absolute;width:90px;height:90px;border:1px dashed #d5ae6830;border-radius:50%;right:-10px;top:-10px}
-.rodolfo-chat{display:flex;gap:8px;margin-top:14px;position:relative;z-index:1;align-items:stretch}.rodolfo-chat input{flex:1;min-width:0;background:var(--panel,#161311);color:var(--text,#f0e8d8);border:1px solid #b78b535c;border-radius:12px;padding:12px;font:inherit}.rodolfo-chat button{background:#c99d63;color:#17110c;border:0;border-radius:12px;padding:0 15px;font-weight:800;cursor:pointer}.rodolfo-chat button:disabled{opacity:.5;cursor:wait}.voice-transcript{position:relative;z-index:1;max-height:245px;overflow:auto}.voice-transcript .voice-line{padding:8px 10px;background:#a27c451c;border-radius:10px;overflow-wrap:anywhere;white-space:pre-wrap}.voice-transcript .voice-line.user{margin-left:20%;background:#b78b533b}.voice-transcript .voice-line.assistant{margin-right:12%}.voice .mic{font-size:30px}.voice strong{font:600 28px "Cormorant Garamond",serif;margin-top:10px}.voice p{color:#918a7d;font-size:12px;line-height:1.7}
+.voice .mic{font-size:30px}.voice strong{font:600 28px "Cormorant Garamond",serif;margin-top:10px}.voice p{color:#918a7d;font-size:12px;line-height:1.7}
 .section-title{display:flex;align-items:center;gap:12px;margin:14px 0 12px;color:#8f806a;font-size:9px;letter-spacing:.24em}
 .section-title:after{content:"";height:1px;background:linear-gradient(90deg,#c9a05d45,transparent);flex:1}
 .flow{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:0 0 24px;position:relative}
@@ -137,11 +137,11 @@ h1 em{font-weight:500;color:#d9ae65}
 .step[role="button"]{cursor:pointer}.step[role="button"]:focus-visible{outline:2px solid #d9823b;outline-offset:3px}
 #truckModal{z-index:5100}#truckModal .tank-dialog{border-radius:17px}#truckModal .tank-head{background:#1d170f}
 </style>
-<link rel="stylesheet" href="cobros.css?v=104">
-<link rel="stylesheet" href="theme.css?v=104">
-<script src="theme.js?v=104" defer></script>
+<link rel="stylesheet" href="cobros.css?v=107">
+<link rel="stylesheet" href="theme.css?v=107">
+<script src="theme.js?v=107" defer></script>
 </head>
-<body data-capitan-build="104">
+<body data-capitan-build="107">
 <div class="wrap">
 <header>
   <div class="brand">
@@ -151,7 +151,7 @@ h1 em{font-weight:500;color:#d9ae65}
   <nav class="nav">
     <a class="doinglio-home" href="https://duiliomf.github.io/doinglio/" target="_self" aria-label="Volver a DoingLio">← DoingLio</a>
     
-    <a class="primary" href="nucleo.html?v=104">◉ Núcleo</a>
+    <a class="primary" href="nucleo.html?v=107">◉ Núcleo</a>
   </nav>
 </header>
 
@@ -191,10 +191,9 @@ h1 em{font-weight:500;color:#d9ae65}
   </div>
   <div class="voice" aria-labelledby="voice-title">
     <button class="voice-mic" id="voiceMic" type="button" aria-label="Iniciar conversación por voz" aria-pressed="false">🎙</button>
-    <strong id="voice-title">“Rodolfo, ¿qué pasó hoy?”</strong>
-    <p id="voiceStatus">Hablá con Rodolfo o escribile una consulta.</p>
+    <strong>“Rodolfo, ¿qué pasó hoy?”</strong>
+    <p id="voiceStatus">Tocá el micrófono una vez y conversá naturalmente con Rodolfo.</p>
     <div id="voiceTranscript" class="voice-transcript" aria-live="polite"></div>
-    <form id="rodolfoChat" class="rodolfo-chat"><input id="rodolfoChatInput" aria-label="Escribile a Rodolfo" placeholder="Escribile a Rodolfo…" autocomplete="off" maxlength="2000" required><button id="rodolfoChatSend" type="submit">Enviar</button></form>
   </div>
 </section>
 
@@ -320,10 +319,10 @@ h1 em{font-weight:500;color:#d9ae65}
 </section>
 
 <div class="scribble">stazione · flusso · controllo · memoria</div>
-<div class="footer"><span>DOINGLIO · CAPITÁN RODOLFO</span><span class="build" id="build" aria-label="Código interno">R·104</span></div>
+<div class="footer"><span>DOINGLIO · CAPITÁN RODOLFO</span><span class="build" id="build" aria-label="Código interno">R·107</span></div>
 </div>
 <script src="verificable/verified-circuit.js"></script>
-<script src="connection-manager.js?v=104"></script>
+<script src="connection-manager.js?v=107"></script>
 <script>
 (async()=>{
  try{
@@ -765,9 +764,10 @@ h1 em{font-weight:500;color:#d9ae65}
 })();
 
 (function(){
- const button=document.getElementById('voiceMic'),status=document.getElementById('voiceStatus'),transcript=document.getElementById('voiceTranscript'),form=document.getElementById('rodolfoChat'),input=document.getElementById('rodolfoChatInput'),sendButton=document.getElementById('rodolfoChatSend');
- let pc=null,dc=null,stream=null,bridge=null,mode=null,active=false,starting=false,busy=false,assistantLine=null;
- const addLine=(who,text)=>{const p=document.createElement('p');p.className='voice-line '+(who==='Vos'?'user':'assistant');const b=document.createElement('b');b.textContent=who+': ';p.append(b,document.createTextNode(text));transcript.appendChild(p);transcript.scrollTop=transcript.scrollHeight;return p};
+ const button=document.getElementById('voiceMic'),status=document.getElementById('voiceStatus'),transcript=document.getElementById('voiceTranscript');
+ const BRIDGES=[...(['127.0.0.1','localhost'].includes(location.hostname)?[location.origin+'/_doinglio_sql']:[]),...[8787,8797,18787,27877,37877,48787,57877].map(p=>'http://127.0.0.1:'+p)];
+ let pc=null,dc=null,stream=null,bridge=null,active=false,assistantLine=null;
+ const addLine=(who,text)=>{const p=document.createElement('p');p.className='voice-line';const b=document.createElement('b');b.textContent=who+': ';p.append(b,document.createTextNode(text));transcript.appendChild(p);transcript.scrollTop=transcript.scrollHeight;return p};
  const localFetch=(url,options={})=>fetch(url,{cache:'no-store',...options,...(['127.0.0.1','localhost'].includes(location.hostname)?{}:{targetAddressSpace:'local'})});
  async function findBridge(){const selected=await window.CapitanConnectionManager.resolve({requireConnected:true,requiredDatabase:null});return selected.base}
  async function callSql(args){
@@ -776,57 +776,34 @@ h1 em{font-weight:500;color:#d9ae65}
    if(!state.connected||!sessionId||!database)return {error:'No hay una conexión SQL activa con una base seleccionada. Abrí Núcleo → Datos.'};
    const r=await localFetch(bridge+'/api/ai/sql-read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId,database,sql:args.consulta})});return await r.json();
  }
- function send(event){if(!dc||dc.readyState!=='open')throw new Error('La sesión de Rodolfo no está conectada.');dc.send(JSON.stringify(event))}
- function setBusy(value){busy=value;sendButton.disabled=value||starting;button.disabled=starting||value;}
- function requestResponse(){send(mode==='text'?{type:'response.create',response:{output_modalities:['text']}}:{type:'response.create'})}
- async function handleTools(items,channel){
-   try{
-     for(const item of items){let result;try{result=await callSql(JSON.parse(item.arguments||'{}'))}catch(e){result={error:e.message}}if(dc!==channel||!active)return;send({type:'conversation.item.create',item:{type:'function_call_output',call_id:item.call_id,output:JSON.stringify(result)}})}
-     if(dc===channel&&active)requestResponse();
-   }catch(e){setBusy(false);status.textContent=e.message;}
- }
+ function send(event){if(dc&&dc.readyState==='open')dc.send(JSON.stringify(event))}
+ async function handleTool(item){let result;try{result=await callSql(JSON.parse(item.arguments||'{}'))}catch(e){result={error:e.message}}send({type:'conversation.item.create',item:{type:'function_call_output',call_id:item.call_id,output:JSON.stringify(result)}});send({type:'response.create'})}
  function onEvent(event){
    let e;try{e=JSON.parse(event.data)}catch(_){return}
    if(e.type==='input_audio_buffer.speech_started')status.textContent='Te escucho…';
    if(e.type==='input_audio_buffer.speech_stopped')status.textContent='Rodolfo está pensando…';
    if(e.type==='conversation.item.input_audio_transcription.completed'&&e.transcript)addLine('Vos',e.transcript);
-   if(e.type==='response.output_audio_transcript.delta'||e.type==='response.output_text.delta'){if(!assistantLine)assistantLine=addLine('Rodolfo','');assistantLine.append(document.createTextNode(e.delta||''));transcript.scrollTop=transcript.scrollHeight}
-   if(e.type==='response.output_audio_transcript.done'||e.type==='response.output_text.done')assistantLine=null;
-   if(e.type==='response.done'){
-     const calls=(e.response?.output||[]).filter(item=>item.type==='function_call'&&item.name==='consultar_sql_lectura');
-     if(calls.length&&e.response?.status==='completed'){status.textContent='Rodolfo está consultando SQL…';handleTools(calls,dc);return;}
-     if(e.response?.status==='failed')status.textContent='No se pudo completar la respuesta de Rodolfo.';
-     else status.textContent=mode==='text'?'Podés seguir escribiendo.':'Conversación activa · podés seguir hablando.';
-     assistantLine=null;setBusy(false);
-   }
-   if(e.type==='error'){status.textContent='OpenAI: '+(e.error?.message||'error de conversación');setBusy(false);}
+   if(e.type==='response.output_audio_transcript.delta'){if(!assistantLine)assistantLine=addLine('Rodolfo','');assistantLine.append(document.createTextNode(e.delta||''));transcript.scrollTop=transcript.scrollHeight}
+   if(e.type==='response.output_audio_transcript.done'){assistantLine=null;status.textContent='Conversación activa · podés seguir hablando.'}
+   if(e.type==='response.done')for(const item of (e.response?.output||[]))if(item.type==='function_call'&&item.name==='consultar_sql_lectura')handleTool(item);
+   if(e.type==='error')status.textContent='OpenAI: '+(e.error?.message||'error de conversación');
  }
- async function start(nextMode){
-   if(starting)throw new Error('Esperá a que se conecte Rodolfo.');
-   if(active&&mode===nextMode)return;
-   if(pc)stop(false);
-   mode=nextMode;starting=true;setBusy(false);status.textContent='Conectando con Rodolfo…';
+ async function start(){
+   button.disabled=true;status.textContent='Conectando con Rodolfo…';transcript.replaceChildren();
    try{
      bridge=await findBridge();const tokenResponse=await localFetch(bridge+'/api/openai/realtime-secret',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const data=await tokenResponse.json();
      if(!tokenResponse.ok)throw new Error(data.error||'No se pudo iniciar OpenAI.');if(!data.value)throw new Error('OpenAI no devolvió la credencial efímera.');
-     pc=new RTCPeerConnection();const audio=document.createElement('audio');audio.autoplay=true;pc.ontrack=e=>audio.srcObject=e.streams[0];
-     if(mode==='voice'){stream=await navigator.mediaDevices.getUserMedia({audio:true});pc.addTrack(stream.getTracks()[0]);}else{pc.addTransceiver('audio',{direction:'recvonly'});}
-     dc=pc.createDataChannel('oai-events');dc.addEventListener('message',onEvent);const channel=dc;
-     const ready=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Rodolfo no confirmó la conexión.')),18000);channel.addEventListener('open',()=>{clearTimeout(timer);resolve()},{once:true});channel.addEventListener('close',()=>{clearTimeout(timer);reject(new Error('Sesión cerrada.'))},{once:true})});
-     // Prevent a timeout from becoming an unhandled rejection while SDP is negotiated.
-     ready.catch(()=>{});
-     const offer=await pc.createOffer();await pc.setLocalDescription(offer);const sdp=await fetch('https://api.openai.com/v1/realtime/calls',{method:'POST',body:offer.sdp,headers:{Authorization:'Bearer '+data.value,'Content-Type':'application/sdp'}});if(!sdp.ok)throw new Error('OpenAI rechazó la sesión ('+sdp.status+').');await pc.setRemoteDescription({type:'answer',sdp:await sdp.text()});await ready;
-     active=true;starting=false;button.classList.toggle('is-listening',mode==='voice');button.setAttribute('aria-pressed',String(mode==='voice'));status.textContent=mode==='text'?'Chat activo · escribí tu consulta.':'Conversación activa · hablá cuando quieras.';setBusy(false);
-     channel.addEventListener('close',()=>{if(dc===channel){active=false;stop(false);status.textContent='Se cortó la conexión. Volvé a enviar o usá el micrófono.'}});
-   }catch(e){stop(false);status.textContent=e.message;throw e;}
+     pc=new RTCPeerConnection();const audio=document.createElement('audio');audio.autoplay=true;pc.ontrack=e=>audio.srcObject=e.streams[0];stream=await navigator.mediaDevices.getUserMedia({audio:true});pc.addTrack(stream.getTracks()[0]);
+     dc=pc.createDataChannel('oai-events');dc.addEventListener('message',onEvent);dc.addEventListener('open',()=>{active=true;button.disabled=false;button.classList.add('is-listening');button.setAttribute('aria-pressed','true');status.textContent='Conversación activa · hablá cuando quieras.'});
+     const offer=await pc.createOffer();await pc.setLocalDescription(offer);const sdp=await fetch('https://api.openai.com/v1/realtime/calls',{method:'POST',body:offer.sdp,headers:{Authorization:'Bearer '+data.value,'Content-Type':'application/sdp'}});if(!sdp.ok)throw new Error('OpenAI rechazó la sesión ('+sdp.status+').');await pc.setRemoteDescription({type:'answer',sdp:await sdp.text()});
+   }catch(e){stop();button.disabled=false;status.textContent=e.message}
  }
- function stop(show=true){active=false;starting=false;busy=false;assistantLine=null;const oldDc=dc,oldPc=pc,oldStream=stream;dc=pc=stream=null;mode=null;if(oldDc)oldDc.close();if(oldPc)oldPc.close();if(oldStream)oldStream.getTracks().forEach(t=>t.stop());button.classList.remove('is-listening');button.setAttribute('aria-pressed','false');setBusy(false);if(show)status.textContent='Conversación detenida. Podés volver a hablar o escribir.';}
- button.addEventListener('click',()=>{if(starting||busy)return;if(active&&mode==='voice')stop();else start('voice').catch(()=>{});});
- form.addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text||starting||busy)return;try{await start('text');setBusy(true);addLine('Vos',text);input.value='';status.textContent='Rodolfo está pensando…';send({type:'conversation.item.create',item:{type:'message',role:'user',content:[{type:'input_text',text}]}});requestResponse();}catch(err){setBusy(false);status.textContent=err.message;input.value=text;}});
+ function stop(){active=false;if(dc)dc.close();if(pc)pc.close();if(stream)stream.getTracks().forEach(t=>t.stop());dc=pc=stream=null;button.classList.remove('is-listening');button.setAttribute('aria-pressed','false');status.textContent='Conversación detenida. Tocá el micrófono para volver a hablar.'}
+ button.addEventListener('click',()=>active?stop():start());
 })();
 </script>
 
-<script src="cobros.js?v=104"></script>
+<script src="cobros.js?v=107"></script>
 
 </body>
 </html>

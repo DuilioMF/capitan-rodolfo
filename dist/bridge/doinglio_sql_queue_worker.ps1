@@ -59,7 +59,7 @@ try {
       $response=Api $token @{action="claim"}
       $job=$response.job
       if($null -eq $job){Start-Sleep -Seconds 8;continue}
-      if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail","product_stock","collection_report") -or [int]$job.idEstacion -le 0){
+      if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail") -or [int]$job.idEstacion -le 0){
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="Operación no permitida."} | Out-Null
         continue
       }
@@ -70,62 +70,6 @@ try {
       }
       try {
         $payload=@{idEstacion=[int]$job.idEstacion} | ConvertTo-Json -Compress
-        if([string]$job.intent -eq "collection_report"){
-          $from=[string]$job.fechaDesde;$to=[string]$job.fechaHasta;$db=[string]$job.database_name;$s1=0;$s2=0
-          if([int]$job.idEstacion -ne 1 -or $from -notmatch '^\d{4}-\d{2}-\d{2}$' -or $to -notmatch '^\d{4}-\d{2}-\d{2}$' -or -not $db -or
-             -not [int]::TryParse([string]$job.turnoDesde,[ref]$s1) -or -not [int]::TryParse([string]$job.turnoHasta,[ref]$s2) -or $s1 -lt 0 -or $s2 -gt 99 -or $s1 -gt $s2){throw "Parametros de recaudacion invalidos"}
-          $body=@{idEstacion=[int]$job.idEstacion;fechaDesde=$from;fechaHasta=$to;turnoDesde=$s1;turnoHasta=$s2;database_name=$db}|ConvertTo-Json -Compress
-          $rec=Invoke-RestMethod -Uri ($base+"/api/station/collection-report") -Method POST -Body $body -ContentType "application/json" -TimeoutSec 65
-          if(-not $rec.connected -or [int]$rec.station -ne 1 -or [string]$rec.database -ine $db -or [string]$rec.fechaDesde -ne $from -or [string]$rec.fechaHasta -ne $to -or
-             [int]$rec.turnoDesde -ne $s1 -or [int]$rec.turnoHasta -ne $s2 -or [string]$rec.source -ne 'dbo.SalCaj+MP_OrdenPago+YPF_PaymentIntention' -or [int]$rec.count -gt 1000){throw "SQL no confirmo los parametros de recaudacion"}
-          $records=@($rec.rows|Where-Object {$null -ne $_})
-          $expected=@('Fecha','Turno','DeclaraEfe','DeclaraChe','DeclaraDol','DeclaraTar','Vales','ContraVale','TotalMV')
-          if($records.Count -ne [int]$rec.count -or ((@($rec.columns) -join '|') -cne ($expected -join '|'))){throw "SQL no devolvio las filas verificadas de recaudacion"}
-          $reply="Recaudacion del $from al $to, turnos $s1 a $s2, estacion 1: $($records.Count) registros SQL."
-          if($records.Count -eq 0){$reply+=" No hay registros para el periodo."}
-          elseif([string]$job.format -eq 'xlsx'){$reply+=" Detalle en Excel."}
-          else{
-            foreach($row in $records){
-              $parts=@()
-              foreach($key in $expected){if($null -ne $row.$key){$parts+=("$key="+[string]$row.$key)}}
-              $reply+=[Environment]::NewLine+($parts -join ' | ')
-              if($reply.Length -gt 2800){$reply=$reply.Substring(0,2800)+"... Pedi en Excel para ver todos los datos.";break}
-            }
-          }
-          $meta=@{idEstacion=1;fechaDesde=$from;fechaHasta=$to;turnoDesde=$s1;turnoHasta=$s2;database_name=$db;format=[string]$job.format;row_count=$records.Count;source='dbo.SalCaj+MP_OrdenPago+YPF_PaymentIntention';columns=@($rec.columns);rows=$records}
-          Api $token @{action="complete";id=$job.id;ok=$true;reply_text=$reply;summary=$meta}|Out-Null
-          Log ("Recaudacion consultada: "+$job.id)
-          continue
-        }
-        if([string]$job.intent -eq "product_stock"){
-          $product=[string]$job.producto;$date=[string]$job.fecha;$location=[string]$job.ubicacion;$db=[string]$job.database_name
-          if($product -notmatch '^[0-9]{1,10}$' -or $date -notmatch '^\d{4}-\d{2}-\d{2}$' -or $location -notin @('gondola','deposito','ambos') -or -not $db){throw "Parametros de stock invalidos"}
-          $body=@{idEstacion=[int]$job.idEstacion;fecha=$date;producto=$product;ubicacion=$location;database_name=$db}|ConvertTo-Json -Compress
-          $stock=Invoke-RestMethod -Uri ($base+"/api/station/product-stock") -Method POST -Body $body -ContentType "application/json" -TimeoutSec 65
-          if(-not $stock.connected -or [int]$stock.station -ne [int]$job.idEstacion -or [string]$stock.database -ine $db -or
-             [string]$stock.fecha -ne $date -or [string]$stock.producto -ne $product -or [string]$stock.ubicacion -ne $location -or
-             [string]$stock.source -ne 'dbo.PA_ESTADISSTOCKAFECHAPORDEPOSITO' -or [int]$stock.count -gt 100){throw "SQL no confirmo los parametros de stock"}
-          $records=@($stock.rows | Where-Object {$null -ne $_})
-          if($records.Count -ne [int]$stock.count -or @($stock.columns).Count -lt 3){throw "SQL no devolvio el stock verificable"}
-          $reply="Stock producto $product al $date - $location (estacion $($job.idEstacion)): "
-          if($records.Count -eq 0){$reply+="El procedimiento no devolvio registros."}
-          elseif([string]$job.format -eq 'xlsx'){$reply+="$($records.Count) registros SQL; detalle en Excel."}
-          else{
-            $reply+="$($records.Count) registros SQL."
-            foreach($record in $records){
-              $parts=@()
-              foreach($key in @($stock.columns)){
-                if($null -ne $record.$key){$parts+=("$key="+[string]$record.$key)}
-              }
-              $reply+=[Environment]::NewLine+($parts -join ' | ')
-              if($reply.Length -gt 2800){$reply=$reply.Substring(0,2800)+"... Pedime en Excel para ver todos los campos.";break}
-            }
-          }
-          $meta=@{idEstacion=[int]$job.idEstacion;fecha=$date;producto=$product;ubicacion=$location;database_name=$db;format=[string]$job.format;row_count=$records.Count;source='dbo.PA_ESTADISSTOCKAFECHAPORDEPOSITO';columns=@($stock.columns);rows=$records}
-          Api $token @{action="complete";id=$job.id;ok=$true;reply_text=$reply;summary=$meta}|Out-Null
-          Log ("Stock de producto consultado: "+$job.id)
-          continue
-        }
         if([string]$job.intent -eq "dispatches_detail"){
           $limit=0;$date=[string]$job.fecha;$db=[string]$job.database_name
           if(-not [int]::TryParse([string]$job.cantidad,[ref]$limit) -or $limit -lt 1 -or $limit -gt 100 -or
