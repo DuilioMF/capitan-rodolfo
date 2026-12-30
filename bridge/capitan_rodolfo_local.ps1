@@ -1607,17 +1607,30 @@ try {
               }
             }
           }
-          $response=Get-DoingLioCoreStatus -Root $DataRoot -SqlConnected (($null -ne $st) -and -not [string]::IsNullOrWhiteSpace($database)) -Database $database -Stations $stations
-          $response['sqlError']=$stationError
-          $response['workerVerified']=$false
+          $response=@{ok=$true;sqlConnected=(($null -ne $st) -and -not [string]::IsNullOrWhiteSpace($database));database=$database;stations=@($stations);sqlError=$stationError;linked=$false;linkedStations=@();linkedPhone='';workerVerified=$false;workerTokenInstalled=(Test-Path (Join-Path $DataRoot 'sql_queue_token.dat'));remoteState='UNVERIFIED'}
           if($response.workerTokenInstalled){
             try {
+              $id=''
+              $identityPath=Join-Path $DataRoot 'doinglio_core_link.json'
+              if(Test-Path $identityPath){$id=[string]((Get-Content $identityPath -Raw|ConvertFrom-Json).installation_id)}
               $key=Get-DoingLioCoreWorkerToken -Root $DataRoot
-              $health=Invoke-RestMethod -Method Post -Uri 'https://pddsehshgfynpmibjqhj.supabase.co/functions/v1/doinglio-sql-queue' -Headers @{'x-doinglio-token'=$key} -Body '{"action":"health"}' -ContentType 'application/json' -TimeoutSec 5 -MaximumRedirection 0
-              if($health.ok -eq $true -and $health.role -eq 'worker'){$response['workerVerified']=$true}
-              else{$response['workerError']='La credencial no tiene el rol de conector de DoingLio.'}
+              $query=@{installation_id=$id;database_name=[string]$database}|ConvertTo-Json -Compress
+              $remote=Invoke-RestMethod -Method Post -Uri 'https://pddsehshgfynpmibjqhj.supabase.co/functions/v1/doinglio-core-status' -Headers @{'x-doinglio-token'=$key} -Body ([Text.Encoding]::UTF8.GetBytes($query)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 8 -MaximumRedirection 0
+              if($remote.ok -ne $true){throw 'Invalid response'}
+              $response.remoteState=[string]$remote.state
+              $response.workerVerified=$true
+              if($remote.state -eq 'LINKED'){
+                $matched=@($remote.station_ids | Where-Object { $stations -contains [int]$_ })
+                if($matched.Count -gt 0 -and $remote.database -eq $database -and $remote.phone_last3 -match '^\d{3}$'){
+                  $response.linked=$true
+                  $response.linkedPhone='***'+$remote.phone_last3
+                  $response.linkedStations=$matched
+                  $response.remoteDatabase=$remote.database
+                }else{$response.remoteState='NO_MATCH'}
+              }
             } catch {
-              $response['workerError']=if([int]$_.Exception.Response.StatusCode -in 401,403){'DoingLio rechazo la credencial de esta PC. Hay que renovar la credencial del servicio antes de validar el telefono.'}elseif($_.Exception.Response){'DoingLio no pudo verificar la credencial. Reintenta con Actualizar estado.'}else{'No se pudo leer la credencial o contactar a DoingLio. Revisa la cuenta de Windows y la conexion.'}
+              $response.workerVerified=$false
+              $response.workerError=if([int]$_.Exception.Response.StatusCode -in 401,403){'Supabase rechazó la credencial del servicio de esta PC. Se necesita una credencial vigente de DoingLio.'}else{'No se pudo consultar Supabase. Revisá el servicio y volvé a actualizar el estado.'}
             } finally {$key=$null}
           }
           Send-Json $stream 200 $response
