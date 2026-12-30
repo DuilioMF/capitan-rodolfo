@@ -1609,6 +1609,17 @@ try {
           }
           $response=Get-DoingLioCoreStatus -Root $DataRoot -SqlConnected (($null -ne $st) -and -not [string]::IsNullOrWhiteSpace($database)) -Database $database -Stations $stations
           $response['sqlError']=$stationError
+          $response['workerVerified']=$false
+          if($response.workerTokenInstalled){
+            try {
+              $key=Get-DoingLioCoreWorkerToken -Root $DataRoot
+              $health=Invoke-RestMethod -Method Post -Uri 'https://pddsehshgfynpmibjqhj.supabase.co/functions/v1/doinglio-sql-queue' -Headers @{'x-doinglio-token'=$key} -Body '{"action":"health"}' -ContentType 'application/json' -TimeoutSec 5 -MaximumRedirection 0
+              if($health.ok -eq $true -and $health.role -eq 'worker'){$response['workerVerified']=$true}
+              else{$response['workerError']='La credencial no tiene el rol de conector de DoingLio.'}
+            } catch {
+              $response['workerError']=if([int]$_.Exception.Response.StatusCode -in 401,403){'DoingLio rechazo la credencial de esta PC. Hay que renovar la credencial del servicio antes de validar el telefono.'}elseif($_.Exception.Response){'DoingLio no pudo verificar la credencial. Reintenta con Actualizar estado.'}else{'No se pudo leer la credencial o contactar a DoingLio. Revisa la cuenta de Windows y la conexion.'}
+            } finally {$key=$null}
+          }
           Send-Json $stream 200 $response
         }catch{Send-Json $stream 400 @{ok=$false;error='Actualiza el conector o verifica el descubrimiento SQL.'}}
       }
@@ -1627,7 +1638,18 @@ try {
           $selected=@($d.station_ids | ForEach-Object {[int]$_})
           $response=Set-DoingLioCoreLink -Root $DataRoot -Phone ([string]$d.phone) -Selected $selected -Available $available -Database ([string]$st.database) -Confirmed ($d.confirmed -eq $true)
           Send-Json $stream 200 $response
-        }catch{Send-Json $stream 400 @{ok=$false;error='No se pudo vincular. Verifica telefono administrador, estaciones y servicio local.'}}
+        }catch{
+          $reason='Fallo la solicitud local. Actualiza el estado del conector.'
+          $detail=[string]$_.ErrorDetails.Message
+          if($detail -match 'ADMIN_NOT_AUTHORIZED'){$reason='DoingLio no reconoce un administrador habilitado para ese telefono.'}
+          elseif($detail -match 'OTHER_INSTALLATION_ALREADY_LINKED'){$reason='El administrador ya tiene otra instalacion vinculada.'}
+          elseif([int]$_.Exception.Response.StatusCode -in 401,403){$reason='DoingLio rechazo la credencial o el permiso del servicio.'}
+          elseif($_.Exception.Response){$reason='DoingLio rechazo la solicitud. Codigo HTTP '+[int]$_.Exception.Response.StatusCode}
+          elseif($_.Exception.Message -like 'Este nucleo ya esta vinculado*'){$reason='Esta PC ya esta vinculada a otro administrador.'}
+          elseif($_.Exception.Message -like 'Indica el telefono*'){$reason='Completa el telefono y confirma la autorizacion.'}
+          elseif($_.Exception.Message -match 'estacion'){$reason='Selecciona una estacion disponible en la base SQL.'}
+          Send-Json $stream 400 @{ok=$false;error=$reason}
+        }
       }
       elseif($req.Method -eq 'GET' -and $pathOnly -eq '/api/profile-status'){
         $p = Load-SqlProfile
