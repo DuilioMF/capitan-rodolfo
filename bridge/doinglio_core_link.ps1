@@ -43,15 +43,21 @@ function Set-DoingLioCoreLink {
     throw 'Este nucleo ya esta vinculado a otro administrador. No se permite cambiarlo sin desvinculacion.'
   }
   $id=if($null -ne $saved -and [string]$saved.installation_id){[string]$saved.installation_id}else{[guid]::NewGuid().ToString()}
-  $local=@{installation_id=$id;phone=$phone;stations=$stations;database=$Database;linked=($null -ne $saved -and $saved.linked -eq $true)}
-  # Persistir ID antes de la llamada para evitar duplicados por reintentos.
-  [IO.File]::WriteAllText($path,($local|ConvertTo-Json -Compress),[Text.Encoding]::UTF8)
   $token=Get-DoingLioCoreWorkerToken -Root $Root
   try {
     $body=@{action='link_installation';installation_id=$id;phone=$phone;station_ids=$stations;database_name=$Database;confirmed=$true}|ConvertTo-Json -Depth 4 -Compress
     $response=Invoke-RestMethod -Uri 'https://pddsehshgfynpmibjqhj.supabase.co/functions/v1/doinglio-sql-queue' -Method POST -Headers @{'x-doinglio-token'=$token} -ContentType 'application/json' -Body $body -TimeoutSec 20
     if($response.ok -ne $true -or $response.linked -ne $true){throw 'DoingLio no confirmo el vinculo.'}
-    $local.linked=$true
+    # El servidor devuelve el ID canonico preautorizado para este administrador y base.
+    # No conservar el ID de una base anterior ni alterar el archivo ante un rechazo.
+    $canonicalId=[string]$response.installation_id
+    if($canonicalId -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}
+    return @{ok=$true;linked=$true;stationIds=$stations;phoneLast3=$phone.Substring($phone.Length-3)}
+  } finally {$token=''}
+}
+){throw 'DoingLio no devolvio un identificador de instalacion valido.'}
+    $local=@{installation_id=$canonicalId;phone=$phone;stations=$stations;database=$Database;linked=$true}
+    if(Test-Path $path){Copy-Item -LiteralPath $path -Destination ($path+'.bak') -Force}
     [IO.File]::WriteAllText($path,($local|ConvertTo-Json -Compress),[Text.Encoding]::UTF8)
     return @{ok=$true;linked=$true;stationIds=$stations;phoneLast3=$phone.Substring($phone.Length-3)}
   } finally {$token=''}
