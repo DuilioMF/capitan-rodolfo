@@ -1608,6 +1608,47 @@ try {
             }
           }
           $response=@{ok=$true;sqlConnected=(($null -ne $st) -and -not [string]::IsNullOrWhiteSpace($database));database=$database;stations=@($stations);sqlError=$stationError;linked=$false;linkedStations=@();linkedPhone='';workerVerified=$false;workerTokenInstalled=(Test-Path (Join-Path $DataRoot 'sql_queue_token.dat'));remoteState='UNVERIFIED'}
+          # A saved link is independent of live connectivity. Directory is protected by the Windows user.
+          $identityPath=Join-Path $DataRoot 'doinglio_core_link.json'
+          $saved=$null
+          if(Test-Path $identityPath){try{$saved=Get-Content -LiteralPath $identityPath -Raw|ConvertFrom-Json}catch{}}
+          $savedGuid=[guid]::Empty
+          if($null -ne $saved -and $saved.linked -eq $true -and [guid]::TryParse([string]$saved.installation_id,[ref]$savedGuid) -and $savedGuid -ne [guid]::Empty){
+            $response.linkSaved=$true
+            $response.remoteDatabase=[string]$saved.database
+            $response.linkedStations=@($saved.stations)
+            $response.remoteState=if($database -and $database -ine [string]$saved.database){'DATABASE_MISMATCH'}else{'SAVED'}
+            $response.phones=@()
+            $response.directoryVerified=$false
+            $response.lastVerifiedAt=$null
+            $cachePath=Join-Path $DataRoot ('doinglio_directory_'+[string]$saved.installation_id+'.dat')
+            if(Test-Path $cachePath){
+              try{
+                $secure=ConvertTo-SecureString ((Get-Content -LiteralPath $cachePath -Raw).Trim())
+                $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+                try{$cached=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)|ConvertFrom-Json}
+                finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)}
+                if([string]$cached.installation_id -eq [string]$saved.installation_id -and [string]$cached.database -ieq [string]$saved.database){
+                  $response.directoryVerified=$true
+                  $response.lastVerifiedAt=[string]$cached.checked_at
+                  $age=([DateTime]::UtcNow-[DateTimeOffset]::Parse([string]$cached.checked_at).UtcDateTime).TotalSeconds
+                  $response.workerVerified=($cached.online -eq $true -and $age -ge 0 -and $age -lt 120)
+                  $response.linked=$response.workerVerified -and $response.sqlConnected -and $response.remoteState -ne 'DATABASE_MISMATCH'
+                  if($response.linked){$response.remoteState='LINKED'}
+                  # Full numbers only inside the locally installed app, not a remote origin.
+                  $localOrigin=([string]$script:CurrentOrigin -match '^http://(127\.0\.0\.1|localhost):(8787|8797|18787|27877|37877|48787|57877|8790)$')
+                  foreach($row in @($cached.phones)){
+                    $number=[string]$row.phone
+                    if($number -notmatch '^\d{9,15}$'){continue}
+                    if(-not $localOrigin -and $script:CurrentOrigin){$number='***'+$number.Substring($number.Length-3)}
+                    $response.phones+=@{phone=$number;role=[string]$row.role;status=[string]$row.status;station_ids=@($row.station_ids)}
+                  }
+                }
+              }catch{}
+            }
+            Send-Json $stream 200 $response
+            continue
+          }
           if($response.workerTokenInstalled){
             try {
               $id=''
@@ -2188,6 +2229,7 @@ try {
           $st=Ensure-ActiveSession
           if($null -eq $st){Send-Json $stream 409 @{error='SQL desconectado.'};continue}
           $d=$req.Body|ConvertFrom-Json;$id=0;$day=[datetime]::MinValue
+          if($d.database_name -and [string]$d.database_name -ine [string]$st.database){Send-Json $stream 409 @{error='La base activa cambio; no se consultaron datos de otra instalacion.'};continue}
           if(-not [int]::TryParse([string]$d.idEstacion,[ref]$id) -or $id -lt 1 -or
             -not [datetime]::TryParseExact([string]$d.fecha,'yyyy-MM-dd',
               [Globalization.CultureInfo]::InvariantCulture,
@@ -2312,6 +2354,9 @@ try {
             continue
           }
           $data=$req.Body | ConvertFrom-Json
+          if($data.database_name -and [string]$data.database_name -ine [string]$state.database){
+            Send-Json $stream 409 @{error='La base activa cambio; no se consultaron datos de otra instalacion.'};continue
+          }
           $station=0
           if(-not [int]::TryParse([string]$data.idEstacion,[ref]$station) -or $station -le 0){
             Send-Json $stream 400 @{error='Elegí una estación válida.'}

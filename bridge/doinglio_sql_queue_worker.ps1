@@ -26,7 +26,43 @@ function Read-Token {
     finally {[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)}
   } catch {return ""}
 }
+
+function Read-Installation {
+  $path=Join-Path $DataRoot 'doinglio_core_link.json'
+  if(-not (Test-Path $path)){return $null}
+  $saved=Get-Content -LiteralPath $path -Raw|ConvertFrom-Json
+  $guid=[guid]::Empty
+  if($saved.linked -ne $true -or -not [guid]::TryParse([string]$saved.installation_id,[ref]$guid) -or $guid -eq [guid]::Empty -or [string]$saved.phone -notmatch '^\d{9,15}$' -or -not [string]$saved.database){return $null}
+  return $saved
+}
+function Read-InstallationProof($id) {
+  $path=Join-Path $DataRoot ('doinglio_installation_'+$id+'.dat')
+  if(-not (Test-Path $path)){
+    $bytes=New-Object byte[] 32
+    $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+    try{$rng.GetBytes($bytes)}finally{$rng.Dispose()}
+    $proof=([BitConverter]::ToString($bytes)).Replace('-','').ToLowerInvariant()
+    $encoded=ConvertTo-SecureString $proof -AsPlainText -Force|ConvertFrom-SecureString
+    [IO.File]::WriteAllText($path,$encoded)
+  }
+  $secure=ConvertTo-SecureString ((Get-Content -LiteralPath $path -Raw).Trim())
+  $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+  try{return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)}
+  finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)}
+}
+function Save-Directory($id,$directory,[bool]$online) {
+  $path=Join-Path $DataRoot ('doinglio_directory_'+$id+'.dat')
+  $value=@{installation_id=$id;database=$directory.database_name;phones=@($directory.phones);checked_at=[DateTime]::UtcNow.ToString('o');online=$online}
+  $encoded=ConvertTo-SecureString ($value|ConvertTo-Json -Depth 7 -Compress) -AsPlainText -Force|ConvertFrom-SecureString
+  $tmp=$path+'.new'
+  [IO.File]::WriteAllText($tmp,$encoded)
+  if(Test-Path $path){[IO.File]::Replace($tmp,$path,$null)}else{[IO.File]::Move($tmp,$path)}
+}
 function Api([string]$token,[hashtable]$body){
+  if($body.action -in @('claim','complete','station_signal')){
+    if($null -eq $script:installationIdentity){throw 'Installation identity not established'}
+    foreach($key in $script:installationIdentity.Keys){$body[$key]=$script:installationIdentity[$key]}
+  }
   $json = ConvertTo-Json $body -Depth 7 -Compress
   return Invoke-RestMethod -Uri $QueueUrl -Method POST -Headers @{"x-doinglio-token"=$token} -Body $json -ContentType "application/json" -TimeoutSec 15
 }
@@ -56,20 +92,36 @@ try {
     $token=Read-Token
     if([string]::IsNullOrWhiteSpace($token)){Start-Sleep -Seconds 30;continue}
     try {
+      $saved=Read-Installation
+      if($null -eq $saved){Start-Sleep -Seconds 30;continue}
+      $base=Local-Bridge
+      if(-not $base){Start-Sleep -Seconds 30;continue}
+      $health=Invoke-RestMethod -Uri ($base+'/health') -TimeoutSec 4
+      if(-not $health.connected -or [string]$health.database -ine [string]$saved.database){Start-Sleep -Seconds 30;continue}
+      $proof=Read-InstallationProof ([string]$saved.installation_id)
+      $script:installationIdentity=@{installation_id=[string]$saved.installation_id;database_name=[string]$saved.database;read_key=$proof}
+      $directory=Api $token @{action='installation_phone_directory';installation_id=[string]$saved.installation_id;database_name=[string]$saved.database;phone=[string]$saved.phone;station_ids=@($saved.stations);read_key=$proof}
+      if($directory.ok -ne $true -or [string]$directory.database_name -ine [string]$saved.database){throw 'Directory not verified'}
+      Save-Directory ([string]$saved.installation_id) $directory $false
+      $local=Invoke-RestMethod -Uri ($base+'/api/doinglio/status') -TimeoutSec 8
+      if(-not $local.sqlConnected -or [string]$local.database -ine [string]$saved.database){throw 'SQL identity mismatch'}
+      $stations=@($directory.station_ids | Where-Object { @($local.stations) -contains [int]$_ })
+      if(-not $stations.Count){throw 'No authorized SQL stations'}
+      foreach($station in $stations){$signal=Api $token @{action='station_signal';station_id=[int]$station};if($signal.ok -ne $true){throw 'Station signal rejected'}}
+      Save-Directory ([string]$saved.installation_id) $directory $true
       $response=Api $token @{action="claim"}
       $job=$response.job
-      if($null -eq $job){Start-Sleep -Seconds 8;continue}
-      if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail") -or [int]$job.idEstacion -le 0){
+      if($null -eq $job){Start-Sleep -Seconds 30;continue}
+      if([string]$job.intent -notin @("station_circuit","latest_dispatch","today_dispatches","dispatches_detail") -or [int]$job.idEstacion -le 0 -or $stations -notcontains [int]$job.idEstacion -or [string]$job.database_name -ine [string]$saved.database){
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="Operación no permitida."} | Out-Null
         continue
       }
-      $base=Local-Bridge
       if(-not $base){
         Api $token @{action="complete";id=$job.id;ok=$false;reply_text="El conector local no está disponible. Revisá Núcleo → Datos."} | Out-Null
         continue
       }
       try {
-        $payload=@{idEstacion=[int]$job.idEstacion} | ConvertTo-Json -Compress
+        $payload=@{idEstacion=[int]$job.idEstacion;database_name=[string]$saved.database} | ConvertTo-Json -Compress
         if([string]$job.intent -eq "dispatches_detail"){
           $limit=0;$date=[string]$job.fecha;$db=[string]$job.database_name
           if(-not [int]::TryParse([string]$job.cantidad,[ref]$limit) -or $limit -lt 1 -or $limit -gt 100 -or
@@ -101,7 +153,7 @@ try {
         if([string]$job.intent -eq "today_dispatches"){
           $date=[string]$job.fecha
           if($date -notmatch '^\d{4}-\d{2}-\d{2}$'){throw "La fecha del pedido no es valida"}
-          $body=@{idEstacion=[int]$job.idEstacion;fecha=$date}|ConvertTo-Json -Compress
+          $body=@{idEstacion=[int]$job.idEstacion;fecha=$date;database_name=[string]$saved.database}|ConvertTo-Json -Compress
           $daily=Invoke-RestMethod -Uri ($base+"/api/station/today-dispatches") -Method POST -Body $body -ContentType "application/json" -TimeoutSec 55
           if(-not $daily.connected -or [string]$daily.fecha -ne $date){throw "SQL no confirmo fecha y conexion"}
           $count=[long]$daily.total
