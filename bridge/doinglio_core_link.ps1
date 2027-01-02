@@ -50,18 +50,14 @@ function Set-DoingLioCoreLink {
     if($response.ok -ne $true -or $response.linked -ne $true){throw 'DoingLio no confirmo el vinculo.'}
     # El servidor selecciona la instalacion preautorizada por administrador y base.
     $canonicalId=[string]$response.installation_id
-    if($canonicalId -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}
-    return @{ok=$true;linked=$true;stationIds=$stations;phoneLast3=$phone.Substring($phone.Length-3)}
-  } finally {$token=''}
-}
-){
+    $validatedId=[guid]::Empty
+    if(-not [guid]::TryParseExact($canonicalId,'D',[ref]$validatedId) -or $validatedId -eq [guid]::Empty){
       throw 'DoingLio no devolvio un identificador de instalacion valido.'
     }
     $local=@{installation_id=$canonicalId;phone=$phone;stations=$stations;database=$Database;linked=$true}
-    if(Test-Path $path){Copy-Item -LiteralPath $path -Destination ($path+'.bak') -Force -ErrorAction Stop}
     $temp=$path+'.new'
     [IO.File]::WriteAllText($temp,($local|ConvertTo-Json -Compress),[Text.Encoding]::UTF8)
-    if(Test-Path $path){[IO.File]::Replace($temp,$path,$null)}else{[IO.File]::Move($temp,$path)}
+    if(Test-Path $path){[IO.File]::Replace($temp,$path,($path+'.bak'))}else{[IO.File]::Move($temp,$path)}
     return @{ok=$true;linked=$true;stationIds=$stations;phoneLast3=$phone.Substring($phone.Length-3)}
   } finally {$token=''}
 }

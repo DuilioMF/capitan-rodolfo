@@ -2,7 +2,7 @@ $ErrorActionPreference='Stop'
 $file=Join-Path $PSScriptRoot '../bridge/doinglio_core_link.ps1'
 $tokens=$null;$errors=$null
 [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)|Out-Null
-if($errors.Count){throw ($errors|Out-String)}
+if($errors.Count){$errors|ForEach-Object{Write-Host ('L'+$_.Extent.StartLineNumber+': '+$_.Message)};throw 'Core link syntax invalid'}
 . $file
 function Get-DoingLioCoreWorkerToken {param([string]$Root) return 'mock-token'}
 $script:canonical='11111111-1111-4111-8111-111111111111'
