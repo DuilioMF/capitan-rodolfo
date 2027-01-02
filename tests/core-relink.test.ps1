@@ -5,7 +5,7 @@ $tokens=$null;$errors=$null
 if($errors.Count){throw ($errors|Out-String)}
 . $file
 function Get-DoingLioCoreWorkerToken {param([string]$Root) return 'mock-token'}
-$script:canonical='876321b2-3503-4f6b-8b4b-7839444fcdf9'
+$script:canonical='11111111-1111-4111-8111-111111111111'
 $script:reject=$false
 function Invoke-RestMethod {
   param($Uri,$Method,$Headers,$ContentType,$Body,$TimeoutSec)
@@ -18,7 +18,7 @@ $root=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $root|Out-Null
 try {
  $p=Join-Path $root 'doinglio_core_link.json'
- $old=@{installation_id='d8513a91-7abb-4f7c-8867-04fce7181f93';phone='5491111111111';stations=@(1);database='OLD_DB';linked=$true}|ConvertTo-Json -Compress
+ $old=@{installation_id='22222222-2222-4222-8222-222222222222';phone='5491111111111';stations=@(1);database='OLD_DB';linked=$true}|ConvertTo-Json -Compress
  [IO.File]::WriteAllText($p,$old)
  $params=@{Root=$root;Phone='5491111111111';Selected=@(1);Available=@(1);Database='TEST_DB';Confirmed=$true}
  $script:reject=$true
