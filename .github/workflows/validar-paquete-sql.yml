@@ -6,6 +6,8 @@ on:
       - "sp_allowlist.json"
       - "bridge/capitan_rodolfo_local.ps1"
       - "bridge/doinglio_sql_queue_worker.ps1"
+      - "bridge/doinglio_core_link.ps1"
+      - "tests/core-relink.test.ps1"
       - "tests/circuito-compartido.test.js"
       - "VERSION"
       - "nucleo.html"
@@ -38,6 +40,9 @@ jobs:
             throw "Conector no compila"
           }
           Write-Host "Conector PowerShell: sintaxis OK"
+      - name: Verificar reconexion de nucleos con servidor simulado
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/core-relink.test.ps1
       - name: Verificar trabajador PowerShell y circuito compartido
         shell: powershell
         run: |
